@@ -1,11 +1,11 @@
 param(
-    [string]$DuewellUrl = "",
+    [string]$DuewellUrl = "https://duewell-api.onrender.com",
     [string]$Keystore = "",
     [string]$KeyAlias = "duewell-demo",
     [string]$StorePass = "duewell-demo-pass",
     [string]$KeyPass = "",
-    [int]$VersionCode = 4,
-    [string]$VersionName = "0.4.0"
+    [int]$VersionCode = 5,
+    [string]$VersionName = "0.5.0"
 )
 $ErrorActionPreference = "Stop"
 

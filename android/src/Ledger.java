@@ -28,29 +28,34 @@ abstract class Ledger extends Account {
     static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("d MMM uuuu, HH:mm", Locale.ENGLISH);
     static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     static final String EXPORT_TEMP = "pending_export.json";
+    static final int TEMPLATE_VERSION = 2;
+
+    // ALL SMS & WhatsApp templates strictly in Telugu written in English letters (Tenglish).
     static final String[] TEMPLATES = {
-        "Hi {name}, a quick reminder that {amount} is due on {date}. Thanks",
-        "Hi {name}, checking in ahead of {date}. The remaining amount is {amount}. Thank you",
-        "Hi {name}, just a heads-up that the {amount} repayment is due on {date}",
-        "Hi {name}, a friendly note before {date}: your remaining repayment is {amount}",
-        "Hi {name}, just sharing a reminder for {date}. The amount due is {amount}",
-        "Hi {name}, {amount} remains outstanding after {date}. Please let me know when you can repay",
-        "Hi {name}, I’m following up on the {amount} that was due on {date}. Can you confirm a repayment date?",
-        "Hi {name}, the outstanding amount is {amount}, due on {date}. Please send an update when you can",
-        "Hi {name}, the {date} due date has passed and {amount} remains due. Please confirm your plan",
-        "Hi {name}, I’m checking on the {amount} repayment due on {date}. Could you share when you expect to pay?",
-        "Hi {name}, my record shows {amount} outstanding since {date}. Please confirm the next step",
-        "Hi {name}, following up after {date}. Could you let me know when you’ll be able to repay {amount}?",
-        "Hi {name}, {amount} is still due from {date}. Please let me know a date that works for repayment",
-        "Hi {name}, please update me on the {amount} repayment originally due on {date}. Thanks",
-        "Hi {name}, I’m checking the overdue {amount} from {date}. Please reply with your expected repayment date"
+        "Namaskaram {name} garu, chinna reminder — {amount} amount {date} roju due undi. Thank you.",
+        "Hi {name}, {date} ki mundu oka chinna check-in. Inka {amount} balance undi. Dhanyavadalu.",
+        "Namaste {name}, {amount} repayment {date} naadu due undi. Kudirinappudu pampandi.",
+        "Hi {name}, friendly reminder — {date} lopala {amount} clear cheyali. Thanks.",
+        "Namaskaram {name}, {date} roju {amount} repayment undi ani gurtu chestunnanu. Thank you.",
+        "Namaskaram {name}, {date} due date daatindi. Inka {amount} pending undi. Eppudu pampagalaro cheppandi.",
+        "Hi {name}, {date} roju due unna {amount} gurinchi follow-up. Kotta date confirm cheyagalaru?",
+        "Namaste {name}, inka {amount} balance undi ({date} due). Kudirinappudu update ivvandi.",
+        "Hi {name}, {date} date ayipoindi, inka {amount} pending undi. Meeru eppudu send chestaro cheppandi.",
+        "Namaskaram {name}, {amount} repayment ({date} due) gurinchi adugutunnanu. Please update ivvandi.",
+        "Hi {name}, naa record lo {date} nundi {amount} pending undi. Next step cheppandi.",
+        "Namaste {name}, {date} taruvata follow-up. {amount} eppudu repay cheyagalaru?",
+        "Hi {name}, {date} nundi {amount} inka pending lo undi. Meeku convenient date cheppandi.",
+        "Namaskaram {name}, {date} roju due unna {amount} gurinchi oka update ivvandi. Thanks.",
+        "Hi {name}, overdue unna {amount} ({date} due) gurinchi check chestunnanu. Expected date cheppandi."
     };
+
     Runnable contactsGranted;
     Runnable notifPermGranted;
     Runnable micPermGranted;
     final VoiceClips voiceClips = new VoiceClips();
     TextToSpeech tts;
     boolean ttsReady;
+    private final GlassSheet[] currentDetail = new GlassSheet[1];
 
     static LocalDate today() { return LocalDate.now(INDIA); }
     static String date(String date) { return LocalDate.parse(date).format(FRIENDLY); }
@@ -58,6 +63,15 @@ abstract class Ledger extends Account {
     boolean quiet() {
         int hour = LocalTime.now(INDIA).getHour();
         return hour < 9 || hour >= 20;
+    }
+
+    void ensureTenglishTemplates() {
+        String key = prefKey("template_ver");
+        if (prefs.getInt(key, 0) < TEMPLATE_VERSION) {
+            SharedPreferences.Editor ed = prefs.edit();
+            for (int i = 0; i < TEMPLATES.length; i++) ed.putString(prefKey("template" + i), TEMPLATES[i]);
+            ed.putInt(key, TEMPLATE_VERSION).apply();
+        }
     }
 
     EditText dateField(LinearLayout into, String name, String value) {
@@ -107,8 +121,8 @@ abstract class Ledger extends Account {
                     l.paused = pause.isChecked();
                     if (l.name.isEmpty() || l.name.length() > 100) { name.setError("Enter a name (1–100 chars)"); throw new IllegalArgumentException("Enter a contact name up to 100 characters"); }
                     if (l.note.length() > 250) { description.setError("Max 250 chars"); throw new IllegalArgumentException("Description is limited to 250 characters"); }
-                    if (l.consent && l.phone.isEmpty() && l.wa.isEmpty()) { phone.setError("Phone needed for reminders"); throw new IllegalArgumentException("Add a phone number for reminders"); }
-                    if (l.voiceConsent && l.phone.isEmpty()) { phone.setError("Phone needed for voice"); throw new IllegalArgumentException("Add a phone number for voice reminders"); }
+                    if (l.consent && l.phone.isEmpty() && l.wa.isEmpty()) { phone.setError("Phone needed"); throw new IllegalArgumentException("Add a phone number for reminders"); }
+                    if (l.voiceConsent && l.phone.isEmpty()) { phone.setError("Phone needed"); throw new IllegalArgumentException("Add a phone number for voice reminders"); }
                     if (!create && l.amount < prior.paid) { cash.setError("Below repayments"); throw new IllegalArgumentException("Amount cannot be below repayments"); }
                     Runnable save = () -> {
                         if (ref[0] == null || !ref[0].isShowing()) return;
@@ -120,7 +134,7 @@ abstract class Ledger extends Account {
                             render();
                             note(create ? "Loan added" : "Loan updated");
                         } catch (IllegalArgumentException | android.database.sqlite.SQLiteException e) {
-                            note("Could not save. Review the loan and try again");
+                            note("Could not save. Review and try again");
                         }
                     };
                     boolean needsGrant = create
@@ -234,20 +248,20 @@ abstract class Ledger extends Account {
         LinearLayout header = row();
         int iconTint = isOverdue ? warning : isSettled ? accent : secondary;
         int icRes = isOverdue ? R.drawable.ic_alert : isSettled ? R.drawable.ic_check : R.drawable.ic_message;
-        header.addView(iconBox(icRes, 36, 16, iconTint, surfaceAlt));
+        header.addView(iconBox(icRes, 40, 17, iconTint, surfaceAlt));
         hgap(header, 12);
 
         LinearLayout mid = col();
         mid.addView(label(l.name, 15, ink, true));
-        gap(mid, 2);
-        mid.addView(label(st + " · " + date(l.due), 12, isOverdue ? warning : muted, false));
+        gap(mid, 3);
+        mid.addView(label(st + " · " + date(l.due), 12, isOverdue ? warning : muted, isOverdue));
         spread(header, mid);
 
         LinearLayout right = col();
         right.setGravity(Gravity.END);
-        right.addView(monoLabel(money(l.left()), 15, isOverdue ? warning : ink, true), new LinearLayout.LayoutParams(-2, -2));
+        right.addView(monoLabel(money(l.left()), 16, isOverdue ? warning : ink, true), new LinearLayout.LayoutParams(-2, -2));
         if (l.left() > 0 && l.voiceConsent && !l.paused) {
-            gap(right, 4);
+            gap(right, 3);
             right.addView(label("Voice", 11, muted, false), new LinearLayout.LayoutParams(-2, -2));
         }
         header.addView(right, new LinearLayout.LayoutParams(-2, -2));
@@ -263,14 +277,17 @@ abstract class Ledger extends Account {
         c.setContentDescription(l.name + ", " + money(l.left()) + ", " + st + ". Open loan");
     }
 
-    /** Builds the right rotated reminder message for a loan right now (instant manual send). */
+    /** Telugu-in-English (Tenglish) draft message for any open loan. */
     String draftMessageFor(Store.Loan l, String channel, String receiver) {
+        ensureTenglishTemplates();
         long days = ChronoUnit.DAYS.between(today(), LocalDate.parse(l.due));
         if (days == 0) {
-            return "Hi " + l.name + ", just a friendly reminder that " + money(l.left()) + " is due today (" + date(l.due) + "). Thanks.";
+            return "Namaskaram " + l.name + " garu, ee roju (" + date(l.due) + ") " + money(l.left())
+                + " due undi ani chinna reminder. Thank you. Vaddu ante STOP ani reply ivvandi.";
         }
         if (days > 1) {
-            return "Hi " + l.name + ", a quick note about " + money(l.left()) + " due on " + date(l.due) + ". Thank you.";
+            return "Hi " + l.name + ", " + money(l.left()) + " repayment " + date(l.due)
+                + " roju due undi ani gurtu chestunnanu. Dhanyavadalu. Vaddu ante STOP ani reply ivvandi.";
         }
         boolean overdue = days < 0;
         int min = overdue ? 5 : 0, range = overdue ? 10 : 5;
@@ -279,29 +296,30 @@ abstract class Ledger extends Account {
         return message(slot, l);
     }
 
-    /** Instant WhatsApp/SMS reminder sheet directly reachable from ANY open loan (including standalone demo!). */
     void instantMessageSheet(Store.Loan l, String channel) {
         String receiver = "SMS".equals(channel) ? l.phone : (l.wa.isEmpty() ? l.phone : l.wa);
         if (receiver == null || receiver.isEmpty()) {
-            note("Add a phone number on this loan first");
+            note("Mundu ee loan lo phone number add cheyandi");
             return;
         }
         if (db.blocked(receiver)) {
-            messageDialog("Contact unsubscribed", l.name + " opted out of reminders. Restore contact reminders first if they asked to resume", "OK").show();
+            messageDialog("Unsubscribed", l.name + " reminders STOP chesaru. Restore chesaka message pampandi.", "OK").show();
             return;
         }
         String text = draftMessageFor(l, channel, receiver);
         LinearLayout box = col();
         LinearLayout preview = col();
-        pad(preview, 12, 12);
-        preview.setBackground(outline(surfaceAlt, edge, 10));
+        pad(preview, 14, 12);
+        preview.setBackground(outline(surfaceAlt, edge, 14));
+        preview.addView(label("Telugu (English letters)", 11, accent, true));
+        gap(preview, 6);
         preview.addView(label(text, 14, ink, false));
         box.addView(preview);
         gap(box, 8);
         StringBuilder notes = new StringBuilder("To: " + receiver);
         if (quiet()) notes.append(" · Quiet hours (20:00–09:00 IST)");
-        if (!l.consent) notes.append(" · Reminder consent off");
-        if (db.opened(today().toString(), channel, receiver)) notes.append(" · Already sent today");
+        if (!l.consent) notes.append(" · Consent off");
+        if (db.opened(today().toString(), channel, receiver)) notes.append(" · Ee roju sent");
         meta(box, notes.toString());
 
         GlassSheet dlg = sheetDialog(channel + " reminder", box).negative("Cancel");
@@ -309,11 +327,8 @@ abstract class Ledger extends Account {
             String handoffId = UUID.randomUUID().toString();
             int slot = ChronoUnit.DAYS.between(today(), LocalDate.parse(l.due)) < 0 ? 5 : 0;
             db.reserve(handoffId, l.id, today().toString(), channel, receiver, slot);
-            if (!openMessageDraft(channel, receiver, text)) {
-                db.release(handoffId);
-            } else {
-                dlg.dismiss();
-            }
+            if (!openMessageDraft(channel, receiver, text)) db.release(handoffId);
+            else dlg.dismiss();
         });
         action(box, "Copy message", false, () -> {
             android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -323,38 +338,30 @@ abstract class Ledger extends Account {
         dlg.show();
     }
 
+    /** Clean section-wise Loan Detail sheet (zero clutter!). */
     void detail(Store.Loan l) {
         LinearLayout box = col();
         String st = status(l);
         boolean isOverdue = "Overdue".equals(st);
 
+        // Summary block
+        LinearLayout summary = col();
+        pad(summary, 14, 14);
+        summary.setBackground(outline(surfaceAlt, edge, 16));
         LinearLayout top = row();
         spread(top, monoLabel(money(l.left()), 28, isOverdue ? warning : ink, true));
-        top.addView(tag(st, isOverdue ? warning : secondary, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
-        box.addView(top);
-        gap(box, 4);
-        meta(box, "Due " + date(l.due) + " · Original " + money(l.amount) + " · Paid " + money(l.paid));
-        if (!l.note.isEmpty()) { gap(box, 8); copy(box, l.note); }
-        gap(box, 4);
-        meta(box, "Added " + time(l.created));
+        top.addView(tag(st, isOverdue ? warning : secondary, bg), new LinearLayout.LayoutParams(-2, -2));
+        summary.addView(top);
+        gap(summary, 4);
+        meta(summary, "Due " + date(l.due) + " · Original " + money(l.amount) + " · Paid " + money(l.paid));
+        if (!l.note.isEmpty()) { gap(summary, 6); copy(summary, l.note); }
+        meta(summary, "Added " + time(l.created));
+        box.addView(summary);
 
-        if (!l.phone.isEmpty() || !l.wa.isEmpty()) {
-            gap(box, 8);
-            boolean anyBlocked = (!l.wa.isEmpty() && db.blocked(l.wa)) || (!l.phone.isEmpty() && db.blocked(l.phone));
-            if (anyBlocked) {
-                box.addView(label("Unsubscribed across all loans", 12, warning, true));
-            } else {
-                String opts = (l.consent ? "Reminders on" : "Reminders off")
-                    + " · " + (l.voiceConsent ? "Voice on" : "Voice off")
-                    + (l.paused ? " · Paused" : "");
-                meta(box, opts);
-            }
-        }
-
-        // Instant messaging buttons RIGHT at the top for open loans!
         if (l.left() > 0) {
+            // Section 1: Send reminder
             gap(box, 16);
-            box.addView(label("Send reminder now", 12, muted, true));
+            box.addView(label("1. Send reminder (Telugu)", 12, muted, true));
             gap(box, 8);
             boolean hasPhone = !l.wa.isEmpty() || !l.phone.isEmpty();
             if (hasPhone) {
@@ -362,7 +369,8 @@ abstract class Ledger extends Account {
                     dlgSafeDismiss(currentDetail[0]);
                     instantMessageSheet(l, "WhatsApp");
                 });
-                LinearLayout secondaryRow = row();
+                gap(box, 8);
+                LinearLayout row2 = row();
                 TextView smsBtn = buttonWithIcon("Send SMS", R.drawable.ic_bell, false, () -> {
                     dlgSafeDismiss(currentDetail[0]);
                     instantMessageSheet(l, "SMS");
@@ -371,66 +379,70 @@ abstract class Ledger extends Account {
                     dlgSafeDismiss(currentDetail[0]);
                     repaymentQrDialog(l);
                 });
-                LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, -2, 1f);
-                lp1.setMargins(0, 0, dp(4), 0);
-                LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, -2, 1f);
-                lp2.setMargins(dp(4), 0, 0, 0);
-                secondaryRow.addView(smsBtn, lp1);
-                secondaryRow.addView(qrBtn, lp2);
-                gap(box, 8);
-                box.addView(secondaryRow);
+                LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, -2, 1f); lp1.setMargins(0, 0, dp(4), 0);
+                LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, -2, 1f); lp2.setMargins(dp(4), 0, 0, 0);
+                row2.addView(smsBtn, lp1);
+                row2.addView(qrBtn, lp2);
+                box.addView(row2);
+                if (VoiceClips.savedCount(this) > 0) {
+                    actionIcon(box, "Share voice clip", R.drawable.ic_phone, false, () -> {
+                        dlgSafeDismiss(currentDetail[0]);
+                        pickClipToShare(l);
+                    });
+                }
             } else {
                 actionIcon(box, "Repayment QR", R.drawable.ic_qr, false, () -> {
                     dlgSafeDismiss(currentDetail[0]);
                     repaymentQrDialog(l);
                 });
-                meta(box, "Add a phone number via Edit loan to message on WhatsApp or SMS");
+                meta(box, "Phone number add cheste WhatsApp & SMS open avuthundi");
             }
-            if (isOverdue && !l.phone.isEmpty()) {
-                actionIcon(box, "Voice reminder", R.drawable.ic_phone, false, () -> {
-                    dlgSafeDismiss(currentDetail[0]);
-                    voiceReminderDialog(l, null);
-                });
-            }
-            if (VoiceClips.savedCount(this) > 0) {
-                actionIcon(box, "Share voice clip to WhatsApp", R.drawable.ic_phone, false, () -> {
-                    dlgSafeDismiss(currentDetail[0]);
-                    pickClipToShare(l);
-                });
-            }
-            gap(box, 8);
-            divider(box);
-            gap(box, 4);
+
+            // Section 2: Payments
+            gap(box, 16);
+            box.addView(label("2. Payments", 12, muted, true));
             actionIcon(box, "Record repayment", R.drawable.ic_check, true, () -> {
                 dlgSafeDismiss(currentDetail[0]);
                 repay(l);
             });
         }
 
+        List<Store.Check> payments = db.payments(l.id);
+        if (!payments.isEmpty()) {
+            gap(box, 8);
+            for (Store.Check p : payments) {
+                LinearLayout rowBox = col();
+                pad(rowBox, 12, 10);
+                rowBox.setBackground(outline(surfaceAlt, edge, 12));
+                rowBox.addView(monoLabel(money(p.amount) + " received", 14, ink, true));
+                meta(rowBox, time(p.at) + (p.externalRef.isEmpty() ? "" : " · Ref " + p.externalRef));
+                box.addView(rowBox);
+                gap(box, 6);
+            }
+        }
+
+        // Section 3: Manage loan
+        gap(box, 16);
+        box.addView(label("3. Manage loan", 12, muted, true));
         action(box, "Edit loan", false, () -> {
             dlgSafeDismiss(currentDetail[0]);
             edit(l);
         });
-
-        List<Store.Check> payments = db.payments(l.id);
-        if (!payments.isEmpty()) {
-            gap(box, 16);
-            box.addView(label("Repayments", 12, muted, true));
-            for (Store.Check p : payments) {
-                gap(box, 8);
-                LinearLayout rowBox = col();
-                pad(rowBox, 12, 10);
-                rowBox.setBackground(outline(surfaceAlt, edge, 10));
-                rowBox.addView(monoLabel(money(p.amount), 14, ink, true));
-                meta(rowBox, time(p.at) + (p.externalRef.isEmpty() ? "" : " · Ref " + p.externalRef));
-                box.addView(rowBox);
-            }
+        if (l.left() > 0 && !l.phone.isEmpty()) {
+            actionIcon(box, "Voice call (Auto dialer)", R.drawable.ic_phone, false, () -> {
+                dlgSafeDismiss(currentDetail[0]);
+                voiceReminderDialog(l, null);
+            });
         }
 
-        // Quiet opt-out controls
+        // Section 4: Consent & opt-out
         if (!l.phone.isEmpty() || !l.wa.isEmpty()) {
-            gap(box, 12);
-            divider(box);
+            gap(box, 16);
+            box.addView(label("4. Consent & opt-out", 12, muted, true));
+            gap(box, 4);
+            boolean anyBlocked = (!l.wa.isEmpty() && db.blocked(l.wa)) || (!l.phone.isEmpty() && db.blocked(l.phone));
+            meta(box, anyBlocked ? "Contact unsubscribed across all loans"
+                : (l.consent ? "Reminders on" : "Reminders off") + " · " + (l.voiceConsent ? "Voice on" : "Voice off") + (l.paused ? " · Paused" : ""));
             if (!l.phone.isEmpty()) {
                 boolean vBlocked = db.voiceBlocked(l.phone);
                 if (l.voiceConsent && !vBlocked) {
@@ -445,11 +457,10 @@ abstract class Ledger extends Account {
                     });
                 }
             }
-            boolean blocked = (!l.phone.isEmpty() && db.blocked(l.phone)) || (!l.wa.isEmpty() && db.blocked(l.wa));
-            if (!blocked) {
+            if (!anyBlocked) {
                 action(box, "Unsubscribe contact", false, () -> {
                     LinearLayout cb = col();
-                    copy(cb, "Stops reminders to this contact across all loans");
+                    copy(cb, "Ee number ki anni loans lo reminders stop avuthayi.");
                     sheetDialog("Unsubscribe " + l.name + "?", cb)
                         .negative("Cancel")
                         .positive("Unsubscribe", () -> {
@@ -459,7 +470,7 @@ abstract class Ledger extends Account {
             } else {
                 action(box, "Restore contact reminders", false, () -> {
                     LinearLayout cb = col();
-                    copy(cb, "Only restore if the contact asked to receive reminders again");
+                    copy(cb, "Contact malli adigithe matrame restore cheyandi.");
                     sheetDialog("Restore reminders for " + l.name + "?", cb)
                         .negative("Cancel")
                         .positive("Restore", () -> {
@@ -472,7 +483,6 @@ abstract class Ledger extends Account {
         currentDetail[0] = sheetDialog(l.name, box).negative("Close").show();
     }
 
-    private final GlassSheet[] currentDetail = new GlassSheet[1];
     private static void dlgSafeDismiss(GlassSheet s) { if (s != null) s.dismiss(); }
 
     void repay(Store.Loan l) {
@@ -502,13 +512,13 @@ abstract class Ledger extends Account {
     }
 
     void showRepaymentConfirmation(Store.Loan l, long amount, long remaining, String nextDate) {
-        String confirmation = "Hi " + l.name + ", I received " + money(amount) + ". "
-            + (remaining == 0 ? "The loan is settled. Thank you" : money(remaining) + " remains, due on " + date(nextDate) + ". Thank you");
+        String confirmation = "Hi " + l.name + ", " + money(amount) + " vachindi, chala thank you. "
+            + (remaining == 0 ? "Mothham balance clear ayindi!" : "Inka " + money(remaining) + " pending undi, kotta due date " + date(nextDate) + ".");
         LinearLayout box = col();
         copy(box, confirmation);
         if (remaining > 0) {
             gap(box, 8);
-            meta(box, "Generate a fresh QR for " + money(remaining) + " if you previously shared one");
+            meta(box, "Mundu QR pampite, ippudu " + money(remaining) + " ki kotta QR pampandi.");
         }
         GlassSheet done = sheetDialog("Repayment recorded", box).positive("Done", () -> {}, true);
         if (!l.wa.isEmpty() || !l.phone.isEmpty()) {
@@ -538,16 +548,16 @@ abstract class Ledger extends Account {
         catch (ActivityNotFoundException | SecurityException ex) { note("No app found to open " + channel); return false; }
     }
 
-    // ---- Dynamic Borrower Repayment QR (Keystore-encrypted UPI ID) ----
+    // ---- Dynamic Borrower Repayment QR ----
     String lenderVpa() { return CryptoBox.getSecretPref(this, prefs, prefKey("lender_upi_id"), ""); }
     String lenderPayee() { return CryptoBox.getSecretPref(this, prefs, prefKey("lender_upi_name"), ""); }
 
     void repaymentQrDialog(Store.Loan l) {
-        if (l.left() <= 0) { note("This loan is already settled"); return; }
+        if (l.left() <= 0) { note("Ee loan clear ayindi"); return; }
         String vpa = lenderVpa(), payee = lenderPayee();
         if (vpa.isEmpty() || payee.isEmpty()) {
             LinearLayout cb = col();
-            copy(cb, "Add your UPI ID and payee name in Settings to generate loan-specific QR codes");
+            copy(cb, "Settings lo mee UPI ID & payee name add cheyandi");
             sheetDialog("Set up UPI ID", cb)
                 .negative("Cancel")
                 .positive("Open Settings", () -> { tab = "Settings"; render(); }, true).show();
@@ -564,19 +574,16 @@ abstract class Ledger extends Account {
             ImageView iv = new ImageView(this);
             iv.setImageBitmap(cardBmp);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            iv.setBackground(shape(0xffffffff, 12));
             iv.setContentDescription("Dynamic UPI repayment QR for " + amountText + " to " + payee);
-            box.addView(iv, new LinearLayout.LayoutParams(-1, dp(280)));
-            gap(box, 12);
+            box.addView(iv, new LinearLayout.LayoutParams(-1, dp(330)));
+            gap(box, 10);
             box.addView(label(payee + " · " + vpa, 13, ink, true));
             meta(box, "Balance as of " + genDate + " · " + amountText);
-            gap(box, 4);
-            meta(box, "Some UPI apps allow payers to edit the amount; old images cannot be recalled");
 
-            String shareText = "Hi " + l.name + ", here is the UPI QR for " + amountText + " as of " + genDate
-                + " (pay to " + payee + " / " + vpa + "). Please verify payee and amount before paying";
+            String shareText = "Namaskaram " + l.name + " garu, " + amountText + " repayment kosam ee UPI QR (" + genDate
+                + " naati balance) pampistunnanu. Payee: " + payee + " (" + vpa + "). Thank you.";
             GlassSheet dlg = sheetDialog("Repayment QR · " + amountText, box).negative("Close");
-            actionAccent(box, "Share QR image", R.drawable.ic_qr, () -> shareQrCard(cardBmp, shareText));
+            actionAccent(box, "Share QR to WhatsApp", R.drawable.ic_qr, () -> shareQrCard(cardBmp, shareText));
             action(box, "Copy UPI link", false, () -> {
                 android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                 if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Duewell UPI link", uri));
@@ -600,20 +607,18 @@ abstract class Ledger extends Account {
         }
     }
 
-    // ---- One-Way Voice Reminder ----
-    String voiceLang() { return prefs.getString(prefKey("voice_lang"), "en"); }
-    boolean voiceIncludeAmount() { return prefs.getBoolean(prefKey("voice_include_amount"), false); }
+    // ---- Voice Reminder (Tenglish TTS preview + free SIM dialer) ----
+    boolean voiceIncludeAmount() { return prefs.getBoolean(prefKey("voice_include_amount"), true); }
 
-    void speakPreview(String text, String langCode) {
+    void speakPreview(String text) {
         Runnable speak = () -> {
             try {
-                Locale loc = "hi".equalsIgnoreCase(langCode) ? Locale.forLanguageTag("hi-IN") : Locale.forLanguageTag("en-IN");
-                int avail = tts.setLanguage(loc);
+                int avail = tts.setLanguage(Locale.forLanguageTag("te-IN"));
                 if (avail == TextToSpeech.LANG_MISSING_DATA || avail == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts.setLanguage(Locale.ENGLISH);
+                    tts.setLanguage(Locale.forLanguageTag("en-IN"));
                 }
                 tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "duewell-preview");
-                note("Playing audio preview");
+                note("Telugu script play avuthundi");
             } catch (RuntimeException ex) {
                 note("Audio preview unavailable");
             }
@@ -636,9 +641,7 @@ abstract class Ledger extends Account {
         boolean vBlocked = phone.isEmpty() || db.voiceBlocked(phone);
         VoiceReminder.Eligibility gate = VoiceReminder.check(
             l.left(), l.due, today(), l.voiceConsent, l.paused, globalPaused, quiet(), allBlocked, vBlocked, calledToday, phone);
-        String lang = voiceLang();
-        boolean includeAmt = voiceIncludeAmount();
-        String script = VoiceReminder.script(lang, includeAmt, l.name, money(l.left()));
+        String script = VoiceReminder.script("te", voiceIncludeAmount(), l.name, money(l.left()));
 
         LinearLayout box = col();
         if (!gate.allowed) {
@@ -647,19 +650,19 @@ abstract class Ledger extends Account {
         }
         LinearLayout scriptCard = col();
         pad(scriptCard, 12, 12);
-        scriptCard.setBackground(outline(surfaceAlt, edge, 10));
-        scriptCard.addView(label("Script (" + ("hi".equals(lang) ? "Hindi" : "English") + ")", 12, muted, true));
+        scriptCard.setBackground(outline(surfaceAlt, edge, 12));
+        scriptCard.addView(label("Call script (Telugu)", 12, accent, true));
         gap(scriptCard, 4);
         scriptCard.addView(label(script, 14, ink, false));
         box.addView(scriptCard);
-        actionIcon(box, "Preview audio", R.drawable.ic_phone, false, () -> speakPreview(script, lang));
+        actionIcon(box, "Play script audio", R.drawable.ic_phone, false, () -> speakPreview(script));
 
-        GlassSheet dlg = sheetDialog("Voice reminder · " + l.name, box).negative("Close");
+        GlassSheet dlg = sheetDialog("Voice call · " + l.name, box).negative("Close");
         if (!phone.isEmpty() && !allBlocked && !vBlocked) {
             actionAccent(box, "Open dialer", R.drawable.ic_phone, () -> {
                 String id = UUID.randomUUID().toString();
                 if (!db.reserve(id, l.id, today().toString(), "Voice", phone, 100)) {
-                    note("Daily cap reached (1 call/day)"); return;
+                    note("Ee roju daily cap ayipoindi"); return;
                 }
                 Intent dial = new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", phone, null));
                 try {
@@ -677,7 +680,10 @@ abstract class Ledger extends Account {
     }
 
     String prefKey(String id) { return (demo ? "demo" : profile.optString("sub")) + ":" + id; }
-    String template(int slot) { return prefs.getString(prefKey("template" + slot), TEMPLATES[slot]); }
+    String template(int slot) {
+        ensureTenglishTemplates();
+        return prefs.getString(prefKey("template" + slot), TEMPLATES[slot]);
+    }
     String message(int slot, Store.Loan l) {
         Map<String, String> data = new HashMap<>();
         data.put("{name}", l.name); data.put("{amount}", money(l.left())); data.put("{date}", date(l.due));
@@ -685,20 +691,21 @@ abstract class Ledger extends Account {
         StringBuffer rendered = new StringBuffer();
         while (keys.find()) keys.appendReplacement(rendered, java.util.regex.Matcher.quoteReplacement(data.get(keys.group())));
         keys.appendTail(rendered);
-        String body = rendered.toString().trim();
-        String sep = (body.endsWith(".") || body.endsWith("?") || body.endsWith("!")) ? " " : ". ";
-        return body + sep + "Reply STOP to opt out.";
+        String b = rendered.toString().trim();
+        String sep = (b.endsWith(".") || b.endsWith("?") || b.endsWith("!")) ? " " : ". ";
+        return b + sep + "Vaddu ante STOP ani reply ivvandi.";
     }
 
     void templates() {
+        ensureTenglishTemplates();
         LinearLayout box = col();
-        meta(box, "Placeholders: {name}, {amount}, {date}");
+        meta(box, "Telugu (English letters) · Placeholders: {name}, {amount}, {date}");
         EditText[] fields = new EditText[TEMPLATES.length];
         for (int i = 0; i < fields.length; i++) {
             fields[i] = field(box, (i < 5 ? "Before due " + (i + 1) : "Overdue " + (i - 4)), template(i), TEXT);
             fields[i].setSingleLine(false); fields[i].setMinLines(2);
         }
-        action(box, "Reset defaults", false, () -> {
+        action(box, "Reset Telugu defaults", false, () -> {
             for (int i = 0; i < fields.length; i++) fields[i].setText(TEMPLATES[i]);
         });
         GlassSheet[] ref = new GlassSheet[1];
@@ -713,8 +720,103 @@ abstract class Ledger extends Account {
                     }
                     writer.putString(prefKey("template" + i), wording);
                 }
-                writer.apply(); ref[0].dismiss(); note("Templates saved");
+                writer.putInt(prefKey("template_ver"), TEMPLATE_VERSION).apply();
+                ref[0].dismiss(); note("Templates saved");
             }, false).show();
+    }
+
+    void voiceClipsDialog() {
+        LinearLayout box = col();
+        meta(box, "4 custom clips (max 30s each). Android live WhatsApp call lo audio inject cheyanivvadu — WhatsApp chat voice note ga share avuthundi.");
+        GlassSheet[] ref = new GlassSheet[1];
+        boolean[] reopening = {false};
+        Runnable reopen = () -> {
+            reopening[0] = true;
+            if (ref[0] != null) ref[0].dismiss();
+            voiceClipsDialog();
+        };
+        for (int s = 1; s <= VoiceClips.SLOTS; s++) {
+            final int slot = s;
+            boolean hasClip = VoiceClips.exists(this, slot);
+            boolean recording = voiceClips.recordingSlot() == slot;
+            String clipName = VoiceClips.label(prefs, prefKey(""), slot);
+            gap(box, 10);
+            LinearLayout c = col();
+            pad(c, 12, 12);
+            c.setBackground(outline(surfaceAlt, edge, 14));
+            LinearLayout top = row();
+            spread(top, label(slot + ". " + clipName, 14, ink, true));
+            top.addView(tag(recording ? "Recording" : (hasClip ? "Saved" : "Empty"),
+                recording ? warning : (hasClip ? accent : muted), bg), new LinearLayout.LayoutParams(-2, -2));
+            c.addView(top);
+            gap(c, 8);
+            LinearLayout btnRow = row();
+            TextView recBtn = button(recording ? "Stop" : (hasClip ? "Re-record" : "Record"), recording, () -> {
+                if (voiceClips.recordingSlot() == slot) {
+                    voiceClips.stopRecording(); reopen.run(); return;
+                }
+                Runnable start = () -> {
+                    try { voiceClips.startRecording(this, slot); reopen.run(); note("Recording clip " + slot); }
+                    catch (IOException ex) { note("Could not start microphone"); }
+                };
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    micPermGranted = start;
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 23);
+                } else start.run();
+            });
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, -2, 1f); lp1.setMargins(0, 0, dp(4), 0);
+            btnRow.addView(recBtn, lp1);
+            if (hasClip && !recording) {
+                TextView playBtn = button("Play", false, () -> {
+                    try { voiceClips.play(this, slot, null); note("Playing clip " + slot); }
+                    catch (IOException ex) { note("Could not play clip"); }
+                });
+                LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, -2, 1f); lp2.setMargins(dp(4), 0, 0, 0);
+                btnRow.addView(playBtn, lp2);
+            }
+            c.addView(btnRow);
+            if (hasClip && !recording) {
+                LinearLayout row2 = row();
+                gap(c, 6);
+                TextView shareBtn = button("Share WhatsApp", false, () -> {
+                    try { VoiceClips.shareToWhatsApp(this, slot, clipName); }
+                    catch (ActivityNotFoundException | SecurityException ex) { note("No app available"); }
+                });
+                TextView delBtn = button("Delete", false, () -> { voiceClips.delete(this, slot); reopen.run(); });
+                LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(0, -2, 1f); s1.setMargins(0, 0, dp(4), 0);
+                LinearLayout.LayoutParams s2 = new LinearLayout.LayoutParams(0, -2, 1f); s2.setMargins(dp(4), 0, 0, 0);
+                row2.addView(shareBtn, s1);
+                row2.addView(delBtn, s2);
+                c.addView(row2);
+            }
+            action(c, "Rename label", false, () -> {
+                LinearLayout nb = col();
+                EditText nameField = field(nb, "Clip label", clipName, TEXT);
+                sheetDialog("Rename clip " + slot, nb).negative("Cancel")
+                    .positive("Save", () -> { VoiceClips.setLabel(prefs, prefKey(""), slot, value(nameField)); reopen.run(); }, true).show();
+            });
+            box.addView(c);
+        }
+        ref[0] = sheetDialog("Voice clips (4 slots)", box).negative("Close").show();
+        ref[0].dlg.setOnDismissListener(d -> { if (!reopening[0]) voiceClips.release(); });
+    }
+
+    void pickClipToShare(Store.Loan l) {
+        LinearLayout box = col();
+        meta(box, l.name + " ki WhatsApp lo share cheyataniki clip select cheyandi");
+        GlassSheet[] ref = new GlassSheet[1];
+        for (int s = 1; s <= VoiceClips.SLOTS; s++) {
+            if (!VoiceClips.exists(this, s)) continue;
+            final int slot = s;
+            String clipName = VoiceClips.label(prefs, prefKey(""), slot);
+            actionIcon(box, clipName, R.drawable.ic_phone, false, () -> {
+                if (ref[0] != null) ref[0].dismiss();
+                String caption = "Namaskaram " + l.name + " garu, " + money(l.left()) + " repayment reminder (due " + date(l.due) + ").";
+                try { VoiceClips.shareToWhatsApp(this, slot, caption); }
+                catch (ActivityNotFoundException | SecurityException ex) { note("No app available"); }
+            });
+        }
+        ref[0] = sheetDialog("Share voice clip", box).negative("Close").show();
     }
 
     // ---- Persistent Export Recovery ----
@@ -726,9 +828,7 @@ abstract class Ledger extends Account {
         File temp = pendingExportFile();
         String savedScope = prefs.getString("pending_export_scope", "");
         try {
-            if (result != RESULT_OK || payload == null || payload.getData() == null || !temp.isFile() || !prefKey("export").equals(savedScope)) {
-                return;
-            }
+            if (result != RESULT_OK || payload == null || payload.getData() == null || !temp.isFile() || !prefKey("export").equals(savedScope)) return;
             byte[] bytes = readFileBytes(temp);
             try (OutputStream stream = getContentResolver().openOutputStream(payload.getData(), "wt")) {
                 if (stream == null) throw new IOException();
@@ -778,118 +878,6 @@ abstract class Ledger extends Account {
                 .setType("application/json").putExtra(Intent.EXTRA_TITLE, "duewell-" + today() + ".json");
             startActivityForResult(picker, 61);
         } catch (JSONException | IOException | ActivityNotFoundException ex) { note("Export unavailable"); }
-    }
-
-    void voiceClipsDialog() {
-        LinearLayout box = col();
-        meta(box, "Record up to 4 clips (max 30s each). Android blocks injecting audio into live WhatsApp calls, so clips share directly as WhatsApp voice attachments");
-        GlassSheet[] ref = new GlassSheet[1];
-        boolean[] reopening = {false};
-        Runnable reopen = () -> {
-            reopening[0] = true;
-            if (ref[0] != null) ref[0].dismiss();
-            voiceClipsDialog();
-        };
-        for (int s = 1; s <= VoiceClips.SLOTS; s++) {
-            final int slot = s;
-            boolean hasClip = VoiceClips.exists(this, slot);
-            boolean recording = voiceClips.recordingSlot() == slot;
-            String clipName = VoiceClips.label(prefs, prefKey(""), slot);
-            gap(box, 10);
-            LinearLayout c = col();
-            pad(c, 12, 12);
-            c.setBackground(outline(surfaceAlt, edge, 12));
-            LinearLayout top = row();
-            spread(top, label(slot + ". " + clipName, 14, ink, true));
-            top.addView(tag(recording ? "Recording" : (hasClip ? "Saved" : "Empty"),
-                recording ? warning : (hasClip ? accent : muted), panel), new LinearLayout.LayoutParams(-2, -2));
-            c.addView(top);
-            gap(c, 8);
-            LinearLayout btnRow = row();
-            TextView recBtn = button(recording ? "Stop" : (hasClip ? "Re-record" : "Record"), recording, () -> {
-                if (voiceClips.recordingSlot() == slot) {
-                    voiceClips.stopRecording();
-                    reopen.run();
-                    return;
-                }
-                Runnable start = () -> {
-                    try {
-                        voiceClips.startRecording(this, slot);
-                        reopen.run();
-                        note("Recording clip " + slot + " (max 30s)");
-                    } catch (IOException ex) {
-                        note("Could not start microphone");
-                    }
-                };
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    micPermGranted = start;
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 23);
-                } else {
-                    start.run();
-                }
-            });
-            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, -2, 1f);
-            lp1.setMargins(0, 0, dp(4), 0);
-            btnRow.addView(recBtn, lp1);
-            if (hasClip && !recording) {
-                TextView playBtn = button("Play", false, () -> {
-                    try { voiceClips.play(this, slot, null); note("Playing clip " + slot); }
-                    catch (IOException ex) { note("Could not play clip"); }
-                });
-                LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, -2, 1f);
-                lp2.setMargins(dp(4), 0, 0, 0);
-                btnRow.addView(playBtn, lp2);
-            }
-            c.addView(btnRow);
-            if (hasClip && !recording) {
-                LinearLayout row2 = row();
-                gap(c, 6);
-                TextView shareBtn = button("Share WhatsApp", false, () -> {
-                    try { VoiceClips.shareToWhatsApp(this, slot, clipName); }
-                    catch (ActivityNotFoundException | SecurityException ex) { note("No app available to share audio"); }
-                });
-                TextView delBtn = button("Delete", false, () -> {
-                    voiceClips.delete(this, slot);
-                    reopen.run();
-                });
-                LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(0, -2, 1f); s1.setMargins(0, 0, dp(4), 0);
-                LinearLayout.LayoutParams s2 = new LinearLayout.LayoutParams(0, -2, 1f); s2.setMargins(dp(4), 0, 0, 0);
-                row2.addView(shareBtn, s1);
-                row2.addView(delBtn, s2);
-                c.addView(row2);
-            }
-            action(c, "Rename label", false, () -> {
-                LinearLayout nb = col();
-                EditText nameField = field(nb, "Clip label", clipName, TEXT);
-                sheetDialog("Rename clip " + slot, nb)
-                    .negative("Cancel")
-                    .positive("Save", () -> {
-                        VoiceClips.setLabel(prefs, prefKey(""), slot, value(nameField));
-                        reopen.run();
-                    }, true).show();
-            });
-            box.addView(c);
-        }
-        ref[0] = sheetDialog("Voice clips (4 slots)", box).negative("Close").show();
-        ref[0].dlg.setOnDismissListener(d -> { if (!reopening[0]) voiceClips.release(); });
-    }
-
-    void pickClipToShare(Store.Loan l) {
-        LinearLayout box = col();
-        meta(box, "Select a saved clip to send to WhatsApp for " + l.name);
-        GlassSheet[] ref = new GlassSheet[1];
-        for (int s = 1; s <= VoiceClips.SLOTS; s++) {
-            if (!VoiceClips.exists(this, s)) continue;
-            final int slot = s;
-            String clipName = VoiceClips.label(prefs, prefKey(""), slot);
-            actionIcon(box, clipName, R.drawable.ic_phone, false, () -> {
-                if (ref[0] != null) ref[0].dismiss();
-                String caption = "Hi " + l.name + ", reminder for " + money(l.left()) + " due " + date(l.due);
-                try { VoiceClips.shareToWhatsApp(this, slot, caption); }
-                catch (ActivityNotFoundException | SecurityException ex) { note("No app available to share audio"); }
-            });
-        }
-        ref[0] = sheetDialog("Share voice clip", box).negative("Close").show();
     }
 
     @Override public void onDestroy() {

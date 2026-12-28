@@ -29,7 +29,7 @@ class API(unittest.TestCase):
         self.tokens = {}
         with app.connect() as con:
             for sub in ("owner", "raja", "friend"):
-                con.execute("INSERT INTO account VALUES (?,?)", (sub, sub + "@gmail.com"))
+                con.execute("INSERT INTO account(sub,email,name,picture) VALUES (?,?,?,?)", (sub, sub + "@gmail.com", sub.title(), ""))
                 self.tokens[sub] = app.token(con, sub)
 
     def tearDown(self):

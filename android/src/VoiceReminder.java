@@ -3,9 +3,8 @@ package app.duewell.ledger;
 import java.time.LocalDate;
 
 /**
- * Pure-Java deterministic script generator and safety-gate evaluator
- * for Phase Two one-way voice reminders. Zero LLM usage, no recording,
- * privacy-safe default script omits balance to avoid leaking debt info.
+ * Pure-Java Telugu-in-English (Tenglish) script generator and safety-gate evaluator
+ * for one-way voice reminders. Privacy-safe default omits name & balance unless enabled.
  */
 final class VoiceReminder {
     private VoiceReminder() {}
@@ -23,39 +22,32 @@ final class VoiceReminder {
     static Eligibility check(long leftPaise, String dueIso, LocalDate todayIst, boolean voiceConsent,
                              boolean loanPaused, boolean globalPaused, boolean quietHours,
                              boolean allBlocked, boolean voiceBlocked, boolean calledToday, String phone) {
-        if (leftPaise <= 0) return new Eligibility(false, "Loan is already settled.");
+        if (leftPaise <= 0) return new Eligibility(false, "Amount mothham clear ayindi.");
         LocalDate due;
         try { due = LocalDate.parse(dueIso); }
-        catch (RuntimeException ex) { return new Eligibility(false, "Invalid due date."); }
-        if (!due.isBefore(todayIst)) return new Eligibility(false, "Voice reminders are only available for overdue loans.");
-        if (phone == null || phone.isEmpty()) return new Eligibility(false, "Add a phone number first.");
-        if (!voiceConsent) return new Eligibility(false, "Explicit voice reminder consent is not enabled for this loan.");
-        if (allBlocked || voiceBlocked) return new Eligibility(false, "Contact has opted out of voice reminders.");
-        if (globalPaused) return new Eligibility(false, "All reminders are paused.");
-        if (loanPaused) return new Eligibility(false, "This loan's reminders are paused.");
-        if (quietHours) return new Eligibility(false, "Voice reminders are paused during quiet hours (20:00–09:00 IST).");
-        if (calledToday) return new Eligibility(false, "Daily cap reached (max 1 voice reminder per number today).");
-        return new Eligibility(true, "Eligible for one-way voice reminder.");
+        catch (RuntimeException ex) { return new Eligibility(false, "Due date sarigga ledu."); }
+        if (!due.isBefore(todayIst)) return new Eligibility(false, "Voice reminder overdue loans ki matrame.");
+        if (phone == null || phone.isEmpty()) return new Eligibility(false, "Mundu phone number add cheyandi.");
+        if (!voiceConsent) return new Eligibility(false, "Ee loan ki voice reminder consent on lo ledu.");
+        if (allBlocked || voiceBlocked) return new Eligibility(false, "Ee contact reminders STOP chesaru.");
+        if (globalPaused) return new Eligibility(false, "Anni reminders pause lo unnayi.");
+        if (loanPaused) return new Eligibility(false, "Ee loan reminders pause lo unnayi.");
+        if (quietHours) return new Eligibility(false, "Quiet hours (20:00–09:00 IST) lo voice call pause.");
+        if (calledToday) return new Eligibility(false, "Ee roju daily cap (1 call/day) ayipoindi.");
+        return new Eligibility(true, "Call cheyadaniki ready.");
     }
 
+    /** Telugu written in English letters (Tenglish) — clear, polite, respectful tone. */
     static String script(String language, boolean includeAmount, String name, String formattedAmount) {
-        boolean hi = "hi".equalsIgnoreCase(language);
         String safeName = sanitizeSpeech(name, 40);
         String safeAmount = sanitizeSpeech(formattedAmount, 24);
         if (includeAmount && !safeName.isEmpty() && !safeAmount.isEmpty()) {
-            if (hi) {
-                return "Namaste " + safeName + ", yeh Duewell ki taraf se bhugtan yaad-dilaane ka sandesh hai. "
-                    + safeAmount + " baki hai. Kripya us vyakti se sampark karein jinhone yeh sandesh bheja hai. Dhanyavaad.";
-            }
-            return "Hello " + safeName + ", this is a repayment reminder from Duewell. "
-                + safeAmount + " remains due. Please contact the person who sent this reminder. Thank you.";
+            return "Namaskaram " + safeName + " garu, idi Duewell nundi chinna repayment reminder. "
+                + "Inka " + safeAmount + " balance pending undi. "
+                + "Kudirinappudu pampandi leda mee friend ni contact cheyandi. Dhanyavadalu.";
         }
-        if (hi) {
-            return "Namaste, yeh Duewell ki taraf se bhugtan yaad-dilaane ka sandesh hai. "
-                + "Kripya us vyakti se sampark karein jinhone yeh sandesh bheja hai. Dhanyavaad.";
-        }
-        return "Hello, this is a repayment reminder from Duewell. "
-            + "Please contact the person who sent this reminder. Thank you.";
+        return "Namaskaram, idi Duewell nundi chinna repayment reminder. "
+            + "Dayachesi ee message pampina mee friend ni oka saari contact cheyandi. Dhanyavadalu.";
     }
 
     static String sanitizeSpeech(String raw, int maxLen) {

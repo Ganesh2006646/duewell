@@ -3,10 +3,14 @@ package app.duewell.ledger;
 import android.Manifest;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.*;
+import android.view.animation.OvershootInterpolator;
 import android.widget.*;
 import org.json.*;
 import java.time.*;
@@ -16,6 +20,12 @@ import java.util.*;
 public final class Main extends Ledger {
     String query = "", filter = "All";
     boolean receiverRegistered;
+    boolean splashShown;
+    final Handler uiHandler = new Handler(Looper.getMainLooper());
+    final List<Store.Loan> batchQueue = new ArrayList<>();
+    int batchIndex = 0;
+    String batchMode = ""; // "wa" | "dial"
+
     final BroadcastReceiver suggestionReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (db != null && "Dashboard".equals(tab) && !isFinishing() && !isDestroyed()) render();
@@ -24,9 +34,63 @@ public final class Main extends Ledger {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) tab = state.getString("tab", "Dashboard");
-        restore();
-        handleDeepLink(getIntent());
+        if (state != null) {
+            tab = state.getString("tab", "Dashboard");
+            splashShown = state.getBoolean("splashShown", true);
+        }
+        if (!splashShown && !reducedMotion()) {
+            showAnimatedSplash(() -> {
+                splashShown = true;
+                restore();
+                handleDeepLink(getIntent());
+            });
+        } else {
+            splashShown = true;
+            restore();
+            handleDeepLink(getIntent());
+        }
+    }
+
+    /** Animated Duewell logo splash with spring scale-in & ring spinner transition. */
+    private void showAnimatedSplash(Runnable onDone) {
+        palette();
+        FrameLayout splash = new FrameLayout(this);
+        AuroraBackdropView bgView = new AuroraBackdropView(this);
+        bgView.setTheme(dark);
+        splash.addView(bgView, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout center = col();
+        center.setGravity(Gravity.CENTER);
+        FrameLayout logo = new FrameLayout(this);
+        logo.setBackground(heroGlassBg(24));
+        elevate(logo, 12f);
+        logo.addView(label("D", 34, MINT, true), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        center.addView(logo, new LinearLayout.LayoutParams(dp(84), dp(84)));
+        gap(center, 18);
+        TextView word = label("Duewell", 26, ink, true);
+        center.addView(word);
+        gap(center, 6);
+        TextView sub = label("Personal receivables ledger", 12, muted, false);
+        center.addView(sub);
+        gap(center, 24);
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(MINT));
+        center.addView(spinner, new LinearLayout.LayoutParams(dp(26), dp(26)));
+
+        splash.addView(center, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        setContentView(splash);
+
+        logo.setScaleX(0.68f); logo.setScaleY(0.68f); logo.setAlpha(0f);
+        word.setAlpha(0f); word.setTranslationY(dp(12));
+        sub.setAlpha(0f);
+        logo.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420)
+            .setInterpolator(new OvershootInterpolator(1.5f)).start();
+        word.animate().alpha(1f).translationY(0f).setStartDelay(120).setDuration(320).start();
+        sub.animate().alpha(1f).setStartDelay(220).setDuration(280).start();
+
+        uiHandler.postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed()) onDone.run();
+        }, 900);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -38,7 +102,7 @@ public final class Main extends Ledger {
         if (db == null || intent == null) return;
         String target = intent.getStringExtra("open");
         if ("suggestions".equals(target)) { intent.removeExtra("open"); reviewSuggestions(); }
-        else if ("queue".equals(target)) { intent.removeExtra("open"); queue(); }
+        else if ("multisend".equals(target) || "queue".equals(target)) { intent.removeExtra("open"); multiSendDialog("wa"); }
     }
 
     @Override protected void onResume() {
@@ -49,7 +113,15 @@ public final class Main extends Ledger {
             else registerReceiver(suggestionReceiver, f);
             receiverRegistered = true;
         }
-        if (db != null && "Dashboard".equals(tab)) render();
+        // Automatically complete Google OAuth sign-in when returning from browser!
+        if (!Config.URL.isEmpty() && !poll.isEmpty() && bearer.isEmpty()) {
+            finishLogin();
+        }
+        // Continue guided Multi-send / Auto-dialer step when returning from WhatsApp or Dialer!
+        if (batchIndex > 0 && batchIndex < batchQueue.size() && db != null && !isFinishing()) {
+            uiHandler.postDelayed(this::promptNextInBatch, 350);
+        }
+        if (db != null && "Dashboard".equals(tab) && splashShown) render();
     }
 
     @Override protected void onPause() {
@@ -63,59 +135,72 @@ public final class Main extends Ledger {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("tab", tab);
+        state.putBoolean("splashShown", splashShown);
     }
 
     @Override void landing() {
         scaffold();
         ((View) nav.getParent()).setVisibility(View.GONE);
-        gap(body, 40);
+        gap(body, 28);
         brand();
-        gap(body, 48);
-
-        title(body, "Personal ledger for\nmoney you’ve lent", 34);
-        gap(body, 12);
-        copy(body, "Track repayments, spot PhonePe credits, share UPI QRs, and send WhatsApp reminders directly from your phone");
         gap(body, 32);
 
-        LinearLayout features = col();
-        landingLine(features, R.drawable.ic_message, "Instant WhatsApp and SMS reminders");
-        landingLine(features, R.drawable.ic_activity, "On-device payment alert detection");
-        landingLine(features, R.drawable.ic_lock, "Encrypted local storage with Android Keystore");
-        body.addView(features);
-        gap(body, 32);
+        LinearLayout hero = col();
+        pad(hero, 22, 24);
+        hero.setBackground(heroGlassBg(28));
+        elevate(hero, 10f);
+        hero.addView(label("Personal ledger for\nmoney you’ve lent", 32, 0xfff4f8f7, true));
+        gap(hero, 10);
+        hero.addView(label("Telugu reminders, PhonePe alert detection, dynamic UPI QRs, multi-send WhatsApp, and Keystore-encrypted storage.", 14, 0xffb3c4d1, false));
+        gap(hero, 20);
+
+        landingLine(hero, R.drawable.ic_message, "Multi-send WhatsApp (Telugu) + Auto dialer");
+        landingLine(hero, R.drawable.ic_activity, "On-device PhonePe / GPay payment alerts");
+        landingLine(hero, R.drawable.ic_lock, "Hardware-backed AES-256-GCM encryption");
+        gap(hero, 20);
 
         if (!Config.URL.isEmpty()) {
-            body.addView(accentButton("Sign in with Google", R.drawable.ic_shield, this::beginLogin));
-            if (!poll.isEmpty()) action(body, "Finish sign-in", false, this::finishLogin);
-            action(body, "Open demo", false, this::startDemo);
+            hero.addView(capsuleButton("Sign in with Google", R.drawable.ic_shield, false, this::beginLogin));
+            if (!poll.isEmpty()) action(hero, "Finish sign-in", false, this::finishLogin);
+            action(hero, "Open local mode", false, this::startDemo);
         } else {
-            body.addView(accentButton("Open Duewell", R.drawable.ic_chevron_right, this::startDemo));
+            hero.addView(capsuleButton("Open Duewell", R.drawable.ic_chevron_right, false, this::startDemo));
         }
+        body.addView(hero);
     }
 
     private void landingLine(LinearLayout into, int iconRes, String text) {
         LinearLayout r = row();
-        r.addView(icon(iconRes, 18, muted));
+        r.addView(iconBox(iconRes, 32, 15, MINT, 0x441c2c3b));
         hgap(r, 12);
-        spread(r, label(text, 14, secondary, false));
+        spread(r, label(text, 13, 0xffe4edf2, false));
         into.addView(r);
-        gap(into, 12);
+        gap(into, 10);
     }
 
     void brand() {
         LinearLayout header = row();
         FrameLayout mark = new FrameLayout(this);
-        mark.setBackground(shape(dark ? 0xff222428 : NAVY, 10));
-        mark.addView(label("D", 16, MINT, true), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        header.addView(mark, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        mark.setBackground(heroGlassBg(13));
+        elevate(mark, 4f);
+        mark.addView(label("D", 17, MINT, true), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        header.addView(mark, new LinearLayout.LayoutParams(dp(40), dp(40)));
         hgap(header, 12);
-        spread(header, label("Duewell", 18, ink, true));
-        if (demo) header.addView(tag("Local", muted, surfaceAlt));
+        LinearLayout wordWrap = col();
+        wordWrap.addView(label("Duewell", 20, ink, true));
+        wordWrap.addView(label(demo ? "Local workspace" : profile.optString("name", profile.optString("email", "Member")), 11, muted, false));
+        spread(header, wordWrap);
+        if (!demo && profile != null && !profile.optString("email").isEmpty()) {
+            header.addView(tag(profile.optBoolean("owner") ? "Owner" : "Member", accent, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
+        } else {
+            header.addView(tag("Local", muted, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
+        }
         body.addView(header);
     }
 
     @Override void render() {
         if (db == null) { landing(); return; }
+        ensureTenglishTemplates();
         scaffold();
         brand();
         gap(body, 20);
@@ -159,79 +244,81 @@ public final class Main extends Ledger {
         gap(titleCol, 2);
         titleCol.addView(label(day.format(FRIENDLY), 13, muted, false));
         spread(headingRow, titleCol);
-        FrameLayout diagBtn = iconBox(R.drawable.ic_activity, 40, 18, secondary, surfaceAlt);
+        FrameLayout diagBtn = iconBox(R.drawable.ic_activity, 44, 18, accent, surfaceAlt);
         diagBtn.setMinimumWidth(dp(48)); diagBtn.setMinimumHeight(dp(48));
         diagBtn.setContentDescription("Notification diagnostics");
-        diagBtn.setBackground(rippleOf(outline(surfaceAlt, edge, 10), dark ? 0x1effffff : 0x10000000));
+        diagBtn.setBackground(rippleOf(bevelButtonBg(14), dark ? 0x24b8efdb : 0x16142940));
+        attachSpringPress(diagBtn, false);
         diagBtn.setFocusable(true);
         diagBtn.setOnClickListener(v -> diagnosticsDialog());
         headingRow.addView(diagBtn);
         body.addView(headingRow);
-        gap(body, 16);
+        gap(body, 14);
 
         int pendingCount = db.pendingSuggestionCount();
         if (pendingCount > 0) {
             LinearLayout alert = card(body);
             LinearLayout top = row();
-            top.addView(icon(R.drawable.ic_bell, 16, accent));
-            hgap(top, 8);
+            top.addView(iconBox(R.drawable.ic_bell, 34, 16, 0xff091a14, MINT));
+            hgap(top, 10);
             spread(top, label(pendingCount + (pendingCount == 1 ? " payment suggestion" : " payment suggestions"), 14, ink, true));
-            top.addView(tag("Review", dark ? 0xff0d1814 : 0xffffffff, accent), new LinearLayout.LayoutParams(-2, -2));
+            top.addView(tag("Confirm", 0xff091a14, MINT), new LinearLayout.LayoutParams(-2, -2));
             alert.addView(top);
-            gap(alert, 4);
-            meta(alert, "Verify against your UPI app before updating");
-            action(alert, "Review suggestions", true, this::reviewSuggestions);
+            gap(alert, 6);
+            meta(alert, "UPI app lo credit check chesi confirm cheyandi");
+            actionAccent(alert, "Review suggestions", R.drawable.ic_check, this::reviewSuggestions);
         }
 
-        // Signature Moment: calm graphite balance card with tick-scale portfolio gauge
+        // Signature Spatial Hero Balance Card (squircle + rim light + tick-scale gauge + ring!)
         LinearLayout hero = col();
         pad(hero, 20, 20);
-        hero.setBackground(cardBg(16));
+        hero.setBackground(heroGlassBg(28));
+        elevate(hero, 10f);
         float collectedRatio = originalSum > 0 ? (float) paidSum / (float) originalSum : 0f;
         float overdueRatio = originalSum > 0 ? (float) overdue / (float) originalSum : 0f;
 
         LinearLayout heroTop = row();
         LinearLayout amtCol = col();
-        amtCol.addView(label("Total outstanding", 12, muted, true));
+        amtCol.addView(label("Total outstanding", 12, MINT, true));
         gap(amtCol, 6);
-        amtCol.addView(monoLabel(money(total), 34, ink, true));
+        amtCol.addView(monoLabel(money(total), 36, 0xfff5f9f8, true));
         spread(heroTop, amtCol);
         RingBadgeView ring = new RingBadgeView(this);
-        ring.configure(collectedRatio, surfaceAlt, overdue > 0 ? warning : accent);
+        ring.configure(collectedRatio, 0x44ffffff, overdue > 0 ? EMBER : MINT);
         heroTop.addView(ring);
         hero.addView(heroTop);
         gap(hero, 12);
 
         TickGaugeView gauge = new TickGaugeView(this);
-        gauge.configure(collectedRatio, overdueRatio, dark ? 0xff2b2e34 : 0xffdfd9ce, accent, warning, ink);
+        gauge.configure(collectedRatio, overdueRatio, 0x33ffffff, MINT, EMBER, 0xfff5f9f8);
         hero.addView(gauge, new LinearLayout.LayoutParams(-1, -2));
         gap(hero, 6);
 
         LinearLayout legend = row();
-        spread(legend, label(money(paidSum) + " collected", 12, muted, false));
-        legend.addView(monoLabel(openCount + " open", 12, muted, false), new LinearLayout.LayoutParams(-2, -2));
+        spread(legend, label(money(paidSum) + " collected", 12, 0xffaec2d1, false));
+        legend.addView(monoLabel(openCount + " open", 12, 0xffaec2d1, false), new LinearLayout.LayoutParams(-2, -2));
         hero.addView(legend);
         gap(hero, 16);
 
-        hero.addView(accentButton("Add loan", R.drawable.ic_plus, this::add));
+        hero.addView(capsuleButton("Add loan", R.drawable.ic_plus, false, this::add));
         body.addView(hero);
-        gap(body, 12);
+        gap(body, 14);
 
-        // Compact 2x2 stat grid — numbers only, unslopped quiet chrome
+        // Bento 2x2 Metrics
         pair("Due today", now, false, "Overdue", overdue, true);
         pair("Next 7 days", week, false, "Next 30 days", month, false);
-        gap(body, 4);
+        gap(body, 6);
 
-        // Direct instant WhatsApp reminder shortcut + queue
-        LinearLayout actions = row();
-        quickAction(actions, R.drawable.ic_message, "Send WhatsApp", "Any open loan", this::quickSendSheet);
-        hgap(actions, 8);
-        quickAction(actions, R.drawable.ic_bell, "Reminder queue", "Due & overdue", this::queue);
-        body.addView(actions);
-        gap(body, 24);
+        // ONLY TWO primary quick actions requested on Main Page: Multi-send WhatsApp & Auto dialer!
+        LinearLayout dual = row();
+        quickAction(dual, R.drawable.ic_message, "Multi-send", "WhatsApp batch", MINT, () -> multiSendDialog("wa"));
+        hgap(dual, 10);
+        quickAction(dual, R.drawable.ic_phone, "Auto dialer", "Voice sequence", EMBER, () -> multiSendDialog("dial"));
+        body.addView(dual);
+        gap(body, 22);
 
         LinearLayout upHead = row();
-        spread(upHead, label("Upcoming", 16, ink, true));
+        spread(upHead, label("Upcoming", 17, ink, true));
         if (upcoming.size() > 8) {
             TextView allBtn = label("View all", 13, accent, true);
             allBtn.setPadding(dp(8), dp(8), dp(0), dp(8));
@@ -239,7 +326,7 @@ public final class Main extends Ledger {
             upHead.addView(allBtn);
         }
         body.addView(upHead);
-        gap(body, 8);
+        gap(body, 10);
 
         if (upcoming.isEmpty()) {
             LinearLayout empty = card(body);
@@ -249,48 +336,123 @@ public final class Main extends Ledger {
         for (int i = 0; i < Math.min(upcoming.size(), 8); i++) loanCard(body, upcoming.get(i));
     }
 
-    /** 2-tap instant WhatsApp/SMS picker directly from Dashboard! */
-    void quickSendSheet() {
-        List<Store.Loan> open = db.openLoans();
+    /** Multi-send WhatsApp ("all" or selected borrowers) & Auto dialer batch flow! */
+    void multiSendDialog(String mode) {
+        boolean isWa = "wa".equals(mode);
+        List<Store.Loan> eligible = new ArrayList<>();
+        for (Store.Loan l : db.openLoans()) {
+            String target = isWa ? (l.wa.isEmpty() ? l.phone : l.wa) : l.phone;
+            if (target.isEmpty() || db.blocked(target)) continue;
+            if (!isWa && db.voiceBlocked(target)) continue;
+            eligible.add(l);
+        }
         LinearLayout box = col();
-        if (open.isEmpty()) {
-            copy(box, "No open loans yet. Add a loan first to send a WhatsApp reminder");
-            sheetDialog("Send reminder", box).positive("Add loan", this::add, true).show();
+        if (eligible.isEmpty()) {
+            copy(box, isWa ? "Phone/WhatsApp number unna open loans levu." : "Call cheyadaniki open loans levu.");
+            sheetDialog(isWa ? "Multi-send WhatsApp" : "Auto dialer", box).positive("Add loan", this::add, true).show();
             return;
         }
-        meta(box, "Choose a borrower to open a WhatsApp draft immediately");
-        GlassSheet[] ref = new GlassSheet[1];
-        for (Store.Loan l : open) {
-            gap(box, 8);
-            boolean hasPhone = !l.wa.isEmpty() || !l.phone.isEmpty();
-            LinearLayout item = row();
-            pad(item, 12, 12);
-            item.setBackground(rippleOf(outline(surfaceAlt, edge, 10), dark ? 0x1effffff : 0x10000000));
-            item.setMinimumHeight(dp(52));
-            LinearLayout leftCol = col();
-            leftCol.addView(label(l.name, 14, hasPhone ? ink : muted, true));
-            meta(leftCol, status(l) + " · " + date(l.due));
-            spread(item, leftCol);
-            item.addView(monoLabel(money(l.left()), 14, "Overdue".equals(status(l)) ? warning : ink, true), new LinearLayout.LayoutParams(-2, -2));
-            hgap(item, 8);
-            item.addView(icon(hasPhone ? R.drawable.ic_message : R.drawable.ic_chevron_right, 16, hasPhone ? accent : muted));
-            item.setOnClickListener(v -> {
-                if (ref[0] != null) ref[0].dismiss();
-                if (hasPhone) instantMessageSheet(l, "WhatsApp");
-                else edit(l);
-            });
-            box.addView(item);
+        meta(box, isWa
+            ? "Andarini leda konthamandini select cheyandi. Telugu WhatsApp drafts oka taruvata okati open avuthayi."
+            : "Borrowers ni select cheyandi. Telugu script audio preview tho Auto dialer sequence open avuthundi.");
+        gap(box, 8);
+
+        List<CheckBox> boxes = new ArrayList<>();
+        LinearLayout toggleRow = row();
+        TextView selAll = button("Select all", false, () -> { for (CheckBox cb : boxes) cb.setChecked(true); });
+        TextView selOver = button("Overdue only", false, () -> {
+            for (int i = 0; i < boxes.size(); i++) boxes.get(i).setChecked("Overdue".equals(status(eligible.get(i))));
+        });
+        LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(0, -2, 1f); t1.setMargins(0, 0, dp(4), 0);
+        LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, -2, 1f); t2.setMargins(dp(4), 0, 0, 0);
+        toggleRow.addView(selAll, t1);
+        toggleRow.addView(selOver, t2);
+        box.addView(toggleRow);
+        gap(box, 8);
+
+        for (Store.Loan l : eligible) {
+            boolean preSelect = isWa || "Overdue".equals(status(l));
+            CheckBox cb = check(box, l.name + " · " + money(l.left()) + " (" + status(l) + ")", preSelect);
+            boxes.add(cb);
         }
-        ref[0] = sheetDialog("Send WhatsApp", box).negative("Close").show();
+
+        GlassSheet[] ref = new GlassSheet[1];
+        ref[0] = sheetDialog(isWa ? "Multi-send WhatsApp" : "Auto dialer", box)
+            .negative("Cancel")
+            .positive(isWa ? "Start WhatsApp batch" : "Start auto dialer", () -> {
+                batchQueue.clear();
+                for (int i = 0; i < boxes.size(); i++) {
+                    if (boxes.get(i).isChecked()) batchQueue.add(eligible.get(i));
+                }
+                if (batchQueue.isEmpty()) { note("At least okkarini select cheyandi"); return; }
+                batchIndex = 0;
+                batchMode = mode;
+                ref[0].dismiss();
+                launchBatchItem(0);
+            }, false).show();
     }
 
-    void quickAction(LinearLayout parent, int iconRes, String titleText, String subText, Runnable onTap) {
+    void launchBatchItem(int index) {
+        if (index >= batchQueue.size()) {
+            batchQueue.clear(); batchIndex = 0; batchMode = "";
+            note("All reminders finished!");
+            render();
+            return;
+        }
+        Store.Loan l = batchQueue.get(index);
+        batchIndex = index + 1;
+        if ("wa".equals(batchMode)) {
+            String receiver = l.wa.isEmpty() ? l.phone : l.wa;
+            String text = draftMessageFor(l, "WhatsApp", receiver);
+            String id = UUID.randomUUID().toString();
+            db.reserve(id, l.id, today().toString(), "WhatsApp", receiver, 5);
+            if (!openMessageDraft("WhatsApp", receiver, text)) db.release(id);
+            else note("Opening " + (index + 1) + "/" + batchQueue.size() + ": " + l.name);
+        } else {
+            String script = VoiceReminder.script("te", voiceIncludeAmount(), l.name, money(l.left()));
+            speakPreview(script);
+            String id = UUID.randomUUID().toString();
+            db.reserve(id, l.id, today().toString(), "Voice", l.phone, 100);
+            Intent dial = new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", l.phone, null));
+            try {
+                startActivity(dial);
+                db.logVoice(id, today().toString(), l.phone, l.id, "dialer", "Dialed", "", script);
+                note("Dialing " + (index + 1) + "/" + batchQueue.size() + ": " + l.name);
+            } catch (ActivityNotFoundException | SecurityException ex) {
+                db.release(id); note("No dialer available");
+            }
+        }
+    }
+
+    void promptNextInBatch() {
+        if (batchIndex >= batchQueue.size()) {
+            batchQueue.clear(); batchIndex = 0; batchMode = "";
+            return;
+        }
+        Store.Loan next = batchQueue.get(batchIndex);
+        boolean isWa = "wa".equals(batchMode);
+        LinearLayout box = col();
+        copy(box, "Progress: " + batchIndex + " / " + batchQueue.size() + " done.");
+        gap(box, 6);
+        box.addView(label("Next: " + next.name + " · " + money(next.left()), 16, ink, true));
+        if (isWa) meta(box, "Telugu draft ready — WhatsApp lo Send tap chesi tirigi randi.");
+        else meta(box, "Telugu script speak avuthundi & dialer open avuthundi.");
+        int nextIdx = batchIndex;
+        sheetDialog(isWa ? "Next WhatsApp" : "Next call", box)
+            .negative("Stop batch")
+            .positive("Open next (" + (nextIdx + 1) + "/" + batchQueue.size() + ")", () -> launchBatchItem(nextIdx), true)
+            .show();
+    }
+
+    void quickAction(LinearLayout parent, int iconRes, String titleText, String subText, int tint, Runnable onTap) {
         LinearLayout tile = row();
-        pad(tile, 12, 12);
-        tile.setBackground(rippleOf(cardBg(12), dark ? 0x1affffff : 0x10000000));
-        tile.setMinimumHeight(dp(56));
+        pad(tile, 13, 13);
+        tile.setBackground(rippleOf(glassCardBg(20), dark ? 0x26b8efdb : 0x16142940));
+        elevate(tile, 5f);
+        attachSpringPress(tile, true);
+        tile.setMinimumHeight(dp(64));
         tile.setFocusable(true);
-        tile.addView(icon(iconRes, 18, accent));
+        tile.addView(iconBox(iconRes, 38, 18, tint, dark ? 0x99232e3b : surfaceAlt));
         hgap(tile, 10);
         LinearLayout txt = col();
         txt.addView(label(titleText, 13, ink, true));
@@ -303,18 +465,22 @@ public final class Main extends Ledger {
     void pair(String left, long a, boolean leftAlert, String right, long b, boolean rightAlert) {
         LinearLayout line = row();
         metric(line, left, a, leftAlert);
-        hgap(line, 8);
+        hgap(line, 10);
         metric(line, right, b, rightAlert);
         body.addView(line);
-        gap(body, 8);
+        gap(body, 10);
     }
 
     void metric(LinearLayout line, String name, long amount, boolean alert) {
         boolean lit = alert && amount > 0;
         LinearLayout tile = col();
-        tile.setBackground(cardBg(12));
-        pad(tile, 16, 12);
-        tile.addView(label(name, 12, lit ? warning : muted, false));
+        tile.setBackground(lit
+            ? new SpatialGlassDrawable(20, dark ? 0xcc2c1c1a : 0xecfff0ec, dark ? 0xc01b1212 : 0xe4fae1da,
+                dark ? 0x55ff8d66 : 0x66d96b52, 0x18ffffff, dark ? 0x18ff7e58 : 0, false)
+            : glassCardBg(20));
+        elevate(tile, 4f);
+        pad(tile, 15, 14);
+        tile.addView(label(name, 12, lit ? warning : muted, true));
         gap(tile, 6);
         tile.addView(monoLabel(money(amount), 20, lit ? warning : ink, true));
         spread(line, tile);
@@ -341,7 +507,7 @@ public final class Main extends Ledger {
     void ledger() {
         title(body, "Ledger", 28);
         gap(body, 12);
-        body.addView(accentButton("Add loan", R.drawable.ic_plus, this::add));
+        body.addView(capsuleButton("Add loan", R.drawable.ic_plus, false, this::add));
         EditText search = field(body, "Search", query, TEXT);
         gap(body, 12);
 
@@ -357,13 +523,12 @@ public final class Main extends Ledger {
             pillBar.removeAllViews();
             for (String fName : filters) {
                 boolean active = fName.equals(filter);
-                TextView p = label(fName, 13, active ? (dark ? 0xff111214 : 0xffffffff) : secondary, active);
-                pad(p, 12, 8);
+                TextView p = label(fName, 13, active ? 0xff091a14 : secondary, active);
+                pad(p, 15, 10);
                 p.setMinHeight(dp(40));
                 p.setGravity(Gravity.CENTER);
-                p.setBackground(rippleOf(
-                    active ? shape(dark ? 0xffededed : NAVY, 10) : outline(surfaceAlt, edge, 10),
-                    dark ? 0x20ffffff : 0x12000000));
+                p.setBackground(rippleOf(active ? accentGlowBg(20, false) : bevelButtonBg(20), dark ? 0x22b8efdb : 0x12000000));
+                attachSpringPress(p, false);
                 p.setSelected(active);
                 p.setFocusable(true);
                 p.setOnClickListener(v -> { filter = fName; fillHolder[0].run(); });
@@ -374,7 +539,7 @@ public final class Main extends Ledger {
 
         filterScroll.addView(pillBar);
         body.addView(filterScroll);
-        gap(body, 12);
+        gap(body, 14);
         body.addView(results);
 
         fillHolder[0] = () -> {
@@ -402,23 +567,61 @@ public final class Main extends Ledger {
         body.requestFocus();
     }
 
-    /** Streamlined 4-card Settings for working standalone demo (unnecessary clutter removed). */
+    /** Streamlined Settings + rich Google Profile Card when signed in. */
     void settings() {
         title(body, "Settings", 28);
         gap(body, 16);
 
-        // 1. Reminders & Voice
+        // Google Account / Profile card (with full user details!)
+        if (!Config.URL.isEmpty()) {
+            LinearLayout acct = card(body);
+            if (!demo && profile != null && !profile.optString("email").isEmpty()) {
+                LinearLayout top = row();
+                String displayName = profile.optString("name", profile.optString("email").split("@")[0]);
+                String initial = displayName.isEmpty() ? "U" : displayName.substring(0, 1).toUpperCase(Locale.ROOT);
+                FrameLayout avatar = new FrameLayout(this);
+                avatar.setBackground(accentGlowBg(24, false));
+                avatar.addView(label(initial, 20, 0xff091a14, true), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+                top.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                hgap(top, 12);
+                LinearLayout info = col();
+                info.addView(label(displayName, 16, ink, true));
+                meta(info, profile.optString("email"));
+                spread(top, info);
+                top.addView(tag(profile.optBoolean("owner") ? "Owner" : (profile.optBoolean("active") ? "Active" : "Free"),
+                    0xff091a14, profile.optBoolean("active") ? MINT : CORAL), new LinearLayout.LayoutParams(-2, -2));
+                acct.addView(top);
+                gap(acct, 8);
+                String end = profile.optString("end", "");
+                meta(acct, profile.optBoolean("owner") ? "Owner access · Membership review enabled"
+                    : (profile.optBoolean("active") && !end.isEmpty() ? "Valid until " + date(end) : "₹50 / 3 months subscription"));
+                action(acct, "Refresh profile", false, () -> api("/me", null, v -> { update(v); render(); }));
+                if (profile.optBoolean("owner")) {
+                    actionAccent(acct, "Review payment references", R.drawable.ic_shield, () -> api("/admin/pending", null, this::review));
+                } else if (profile.optBoolean("qr")) {
+                    actionAccent(acct, "Subscribe / renew (₹50)", R.drawable.ic_qr, this::paymentRequest);
+                }
+                action(acct, "Sign out", false, this::signOut);
+            } else {
+                sectionHeading(acct, "Google account");
+                meta(acct, "Sign in to view your profile, sync membership, and unlock owner controls.");
+                actionAccent(acct, "Sign in with Google", R.drawable.ic_shield, this::beginLogin);
+                if (!poll.isEmpty()) action(acct, "Finish sign-in", false, this::finishLogin);
+            }
+        }
+
+        // 1. Reminders (Telugu) & Voice clips
         LinearLayout reminders = card(body);
-        sectionHeading(reminders, "Reminders");
+        sectionHeading(reminders, "Reminders (Telugu)");
         CheckBox pause = check(reminders, "Pause all reminders", prefs.getBoolean(prefKey("paused"), false));
         pause.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean(prefKey("paused"), on).apply());
-        CheckBox autoDigest = check(reminders, "Daily reminder alert (09:00–20:00 IST)", prefs.getBoolean(prefKey("auto_digest"), false));
+        CheckBox autoDigest = check(reminders, "Daily alert (09:00–20:00 IST)", prefs.getBoolean(prefKey("auto_digest"), false));
         autoDigest.setOnCheckedChangeListener((b, on) -> {
             if (on && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notifPermGranted = () -> {
                     prefs.edit().putBoolean(prefKey("auto_digest"), true).apply();
                     ReminderScheduler.schedule(this, true);
-                    note("Daily reminder alert enabled");
+                    note("Daily alert enabled");
                 };
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 22);
                 autoDigest.setChecked(false);
@@ -426,32 +629,19 @@ public final class Main extends Ledger {
             }
             prefs.edit().putBoolean(prefKey("auto_digest"), on).apply();
             ReminderScheduler.schedule(this, on);
-            note(on ? "Daily reminder alert scheduled" : "Daily reminder alert disabled");
+            note(on ? "Daily alert scheduled" : "Daily alert disabled");
         });
-        CheckBox includeAmt = check(reminders, "Include amount in voice scripts", voiceIncludeAmount());
+        CheckBox includeAmt = check(reminders, "Include amount in Telugu voice script", voiceIncludeAmount());
         includeAmt.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean(prefKey("voice_include_amount"), on).apply());
-        String curLang = voiceLang();
-        LinearLayout remRow = row();
-        TextView tmplBtn = button("Edit templates", false, this::templates);
-        TextView langBtn = button("Voice: " + ("hi".equals(curLang) ? "Hindi" : "English"), false, () -> {
-            prefs.edit().putString(prefKey("voice_lang"), "hi".equals(curLang) ? "en" : "hi").apply();
-            render();
-        });
-        LinearLayout.LayoutParams rlp1 = new LinearLayout.LayoutParams(0, -2, 1f); rlp1.setMargins(0, 0, dp(4), 0);
-        LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(0, -2, 1f); rlp2.setMargins(dp(4), 0, 0, 0);
-        gap(reminders, 8);
-        remRow.addView(tmplBtn, rlp1);
-        remRow.addView(langBtn, rlp2);
-        reminders.addView(remRow);
-        int clipsCount = VoiceClips.savedCount(this);
-        actionIcon(reminders, "Voice clips (" + clipsCount + "/4 saved)", R.drawable.ic_phone, false, this::voiceClipsDialog);
+        action(reminders, "Edit 15 Telugu templates", false, this::templates);
+        actionIcon(reminders, "Voice clips (" + VoiceClips.savedCount(this) + "/4 saved)", R.drawable.ic_phone, false, this::voiceClipsDialog);
 
-        // 2. Payment detection (PhonePe / GPay / Paytm / BHIM / Amazon Pay)
+        // 2. Payment detection
         LinearLayout suggest = card(body);
         LinearLayout sHead = row();
         spread(sHead, label("Payment detection", 15, ink, true));
         int pending = db.pendingSuggestionCount();
-        if (pending > 0) sHead.addView(tag(pending + " pending", dark ? 0xff0d1814 : 0xffffffff, accent), new LinearLayout.LayoutParams(-2, -2));
+        if (pending > 0) sHead.addView(tag(pending + " pending", 0xff091a14, MINT), new LinearLayout.LayoutParams(-2, -2));
         suggest.addView(sHead);
         gap(suggest, 4);
         meta(suggest, "Access: " + (hasNotificationAccess() ? "Granted" : "Not enabled")
@@ -478,25 +668,16 @@ public final class Main extends Ledger {
         action(qrCard, curVpa.isEmpty() ? "Set my UPI ID" : "Edit my UPI ID", false, this::configureUpiDialog);
         if (!curVpa.isEmpty()) action(qrCard, "Preview sample ₹300 QR", false, this::previewSampleQr);
 
-        // 4. Display, backup & optional cloud account
+        // 4. Data & display
         LinearLayout dataCard = card(body);
         sectionHeading(dataCard, "Data & display");
-        meta(dataCard, "Stored locally with Keystore AES-256-GCM encryption");
-        CheckBox theme = check(dataCard, "Dark theme", dark);
+        meta(dataCard, "Encrypted locally with Android Keystore AES-256-GCM");
+        CheckBox theme = check(dataCard, "Dark aurora theme", dark);
         theme.setOnCheckedChangeListener((b, on) -> { dark = on; prefs.edit().putBoolean("dark", on).apply(); render(); });
         actionIcon(dataCard, "Export ledger JSON", R.drawable.ic_download, false, this::export);
-        if (!Config.URL.isEmpty() && !demo) {
-            gap(dataCard, 8);
-            divider(dataCard);
-            gap(dataCard, 8);
-            meta(dataCard, profile.optString("email"));
-            action(dataCard, "Refresh subscription", false, () -> api("/me", null, v -> { update(v); render(); }));
-            action(dataCard, "Sign out", false, this::signOut);
-            subscriptions();
-        }
     }
 
-    // ---- Notification-Listener Diagnostic Screen (counters only, zero raw text!) ----
+    // ---- Notification Diagnostics ----
     void diagnosticsDialog() {
         LinearLayout box = col();
         boolean granted = hasNotificationAccess();
@@ -535,7 +716,7 @@ public final class Main extends Ledger {
         for (String pkg : PaymentParser.ALLOWED_PACKAGES) {
             LinearLayout rowBox = row();
             pad(rowBox, 12, 8);
-            rowBox.setBackground(outline(surfaceAlt, edge, 8));
+            rowBox.setBackground(outline(surfaceAlt, edge, 10));
             boolean enabled = prefs.getBoolean(prefKey("app_" + pkg), true);
             spread(rowBox, label(PaymentParser.appLabel(pkg) + (enabled ? "" : " (off)"), 12, enabled ? ink : muted, true));
             rowBox.addView(monoLabel(
@@ -546,7 +727,7 @@ public final class Main extends Ledger {
         }
 
         GlassSheet[] ref = new GlassSheet[1];
-        action(box, "Open notification access", true, this::openNotificationSettings);
+        actionAccent(box, "Open notification access", R.drawable.ic_bell, this::openNotificationSettings);
         action(box, "Battery optimization settings", false, () -> {
             try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
             catch (ActivityNotFoundException | SecurityException ex) { note("Open Settings → Battery → Duewell → Unrestricted"); }
@@ -562,7 +743,7 @@ public final class Main extends Ledger {
     private void diagTile(LinearLayout into, String titleText, int count, int color) {
         LinearLayout t = col();
         pad(t, 12, 10);
-        t.setBackground(outline(surfaceAlt, edge, 10));
+        t.setBackground(outline(surfaceAlt, edge, 12));
         t.addView(label(titleText, 11, muted, false));
         gap(t, 4);
         t.addView(monoLabel(String.valueOf(count), 20, color, true));
@@ -627,22 +808,22 @@ public final class Main extends Ledger {
         if (pending.isEmpty()) {
             copy(box, "No pending payment suggestions");
         } else {
-            meta(box, "Confirm each credit in your UPI app before updating a loan");
+            meta(box, "UPI app lo confirm chesaka loan update cheyandi");
             List<Store.Loan> open = db.openLoans();
             for (Store.Suggestion s : pending) {
                 gap(box, 12);
                 LinearLayout c = col();
                 pad(c, 12, 12);
-                c.setBackground(outline(surfaceAlt, edge, 12));
+                c.setBackground(outline(surfaceAlt, edge, 14));
                 LinearLayout hdr = row();
                 spread(hdr, monoLabel(money(s.amountPaise), 20, ink, true));
-                hdr.addView(tag(s.confidence + (s.ambiguous ? " · Multiple" : ""), s.ambiguous ? warning : accent, panel), new LinearLayout.LayoutParams(-2, -2));
+                hdr.addView(tag(s.confidence + (s.ambiguous ? " · Multiple" : ""), 0xff091a14, s.ambiguous ? CORAL : MINT), new LinearLayout.LayoutParams(-2, -2));
                 c.addView(hdr);
                 gap(c, 4);
                 meta(c, s.summary);
                 meta(c, time(s.receivedAt));
                 if (open.isEmpty()) {
-                    meta(c, "No open loans to match");
+                    meta(c, "Open loans levu");
                 } else {
                     String[] labels = new String[open.size()];
                     int defaultIdx = 0;
@@ -659,7 +840,7 @@ public final class Main extends Ledger {
                     picker.setSelection(defaultIdx);
                     picker.setMinimumHeight(dp(48));
                     c.addView(picker);
-                    action(c, "Confirm & apply payment", true, () -> confirmSuggestionDialog(dlg, s, open.get(picker.getSelectedItemPosition())));
+                    actionAccent(c, "Confirm & apply payment", R.drawable.ic_check, () -> confirmSuggestionDialog(dlg, s, open.get(picker.getSelectedItemPosition())));
                 }
                 action(c, "Dismiss", false, () -> {
                     db.dismissSuggestion(s.id);
@@ -673,21 +854,18 @@ public final class Main extends Ledger {
     }
 
     void confirmSuggestionDialog(GlassSheet parent, Store.Suggestion s, Store.Loan l) {
-        if (s.amountPaise > l.left()) {
-            note("Amount exceeds " + l.name + "’s remaining balance");
-            return;
-        }
+        if (s.amountPaise > l.left()) { note("Amount remaining balance kante ekkuva undi"); return; }
         long remaining = l.left() - s.amountPaise;
         LinearLayout box = col();
-        box.addView(label(money(s.amountPaise) + " received from " + l.name + "?", 15, ink, true));
+        box.addView(label(l.name + " nundi " + money(s.amountPaise) + " vachinda?", 15, ink, true));
         gap(box, 4);
-        meta(box, s.ref.isEmpty() ? "No UTR found — verify in your UPI app" : "Ref " + s.ref);
+        meta(box, s.ref.isEmpty() ? "UTR ledu — UPI app lo check cheyandi" : "Ref " + s.ref);
         EditText dueInput = null;
         if (remaining > 0) {
             LocalDate earliest = today().plusDays(1), next = LocalDate.parse(l.due).plusDays(1);
             dueInput = dateField(box, "New due date for " + money(remaining), (next.isBefore(earliest) ? earliest : next).toString());
         } else {
-            gap(box, 6); meta(box, "This settles the loan and stops reminders");
+            gap(box, 6); meta(box, "Loan settle avuthundi & reminders stop avuthayi");
         }
         EditText finalDue = dueInput;
         GlassSheet[] ref = new GlassSheet[1];
@@ -696,7 +874,7 @@ public final class Main extends Ledger {
             .positive("Confirm", () -> {
                 try {
                     String nextDate = remaining == 0 ? null : value(finalDue);
-                    if (nextDate != null && LocalDate.parse(nextDate).isBefore(today())) throw new IllegalArgumentException("Choose today or a future date");
+                    if (nextDate != null && LocalDate.parse(nextDate).isBefore(today())) throw new IllegalArgumentException("Future date select cheyandi");
                     db.payWithSuggestion(s.id, UUID.randomUUID().toString(), l.id, s.amountPaise, nextDate, s.ref);
                     ref[0].dismiss(); parent.dismiss(); render();
                     showRepaymentConfirmation(l, s.amountPaise, remaining, nextDate);
@@ -706,8 +884,8 @@ public final class Main extends Ledger {
 
     void configureUpiDialog() {
         LinearLayout box = col();
-        EditText vpa = field(box, "UPI ID", lenderVpa(), TEXT);
-        EditText payee = field(box, "Payee name", lenderPayee(), TEXT);
+        EditText vpa = field(box, "UPI ID", lenderVpa().isEmpty() ? "9398469928@ibl" : lenderVpa(), TEXT);
+        EditText payee = field(box, "Payee name", lenderPayee().isEmpty() ? "Ganesh" : lenderPayee(), TEXT);
         GlassSheet[] ref = new GlassSheet[1];
         ref[0] = sheetDialog("Repayment QR", box)
             .negative("Cancel")
@@ -728,33 +906,13 @@ public final class Main extends Ledger {
         repaymentQrDialog(sample);
     }
 
-    void subscriptions() {
-        LinearLayout c = card(body);
-        sectionHeading(c, "Subscription");
-        if (profile.optBoolean("owner")) {
-            meta(c, "Owner access");
-            action(c, "Review payment references", true, () -> api("/admin/pending", null, this::review));
-        } else {
-            meta(c, profile.optBoolean("active") ? "Active until " + date(profile.optString("end")) : "₹50 for three calendar months");
-            if (profile.optBoolean("qr")) action(c, "View UPI QR and submit reference", true, this::paymentRequest);
-        }
-        JSONArray receipts = profile.optJSONArray("receipts");
-        if (receipts == null) return;
-        for (int i = 0; i < receipts.length(); i++) {
-            JSONObject entry = receipts.optJSONObject(i);
-            if (entry == null) continue;
-            gap(c, 8);
-            c.addView(label(entry.optString("status") + " · " + entry.optString("ref"), 13, ink, true));
-            if (!entry.isNull("invoice")) meta(c, "Invoice " + entry.optString("invoice") + " · " + date(entry.optString("start")) + " to " + date(entry.optString("end")));
-        }
-    }
-
     void paymentRequest() {
         LinearLayout content = col();
+        meta(content, "₹50 pay chesi transaction reference enter cheyandi (UPI: " + profile.optString("ownerUpiId", "9398469928@ibl") + ")");
         LinearLayout qr = col(); content.addView(qr);
         EditText refInput = field(content, "UPI transaction reference", "", TEXT);
         GlassSheet[] dlg = new GlassSheet[1];
-        dlg[0] = sheetDialog("Subscribe or renew", content)
+        dlg[0] = sheetDialog("Subscribe / renew (₹50)", content)
             .negative("Close")
             .positive("Submit", () -> api("/submit", object("ref", value(refInput)), result -> {
                 update(result); dlg[0].dismiss(); render();
@@ -773,7 +931,7 @@ public final class Main extends Ledger {
             gap(box, 8);
             LinearLayout c = col();
             pad(c, 12, 12);
-            c.setBackground(outline(surfaceAlt, edge, 10));
+            c.setBackground(outline(surfaceAlt, edge, 12));
             c.addView(label(item.optString("ref"), 14, ink, true));
             meta(c, item.optString("email"));
             action(c, "Approve", true, () -> confirmReview(pending, item, "Approved"));
@@ -793,40 +951,5 @@ public final class Main extends Ledger {
                 try { data.put("decision", decision); } catch (JSONException e) { throw new IllegalStateException(e); }
                 api("/admin/review", data, v -> { list.dismiss(); api("/admin/pending", null, this::review); });
             }, true).show();
-    }
-
-    void queue() {
-        LinearLayout box = col();
-        if (prefs.getBoolean(prefKey("paused"), false)) { box.addView(label("All reminders are paused", 13, warning, true)); gap(box, 6); }
-        if (quiet()) { meta(box, "Quiet hours active (20:00–09:00 IST)"); gap(box, 6); }
-        GlassSheet popup = sheetDialog("Reminder queue", box).negative("Close");
-        int count = 0;
-        for (Store.Loan l : db.loans()) {
-            long days = ChronoUnit.DAYS.between(today(), LocalDate.parse(l.due));
-            boolean eligibleText = l.consent && (!db.blocked(l.wa) || (days < 0 && !db.blocked(l.phone)));
-            boolean eligibleVoice = days < 0 && l.voiceConsent && !l.phone.isEmpty() && !db.voiceBlocked(l.phone);
-            if (l.left() == 0 || l.paused || days == 0 || days > 1 || (!eligibleText && !eligibleVoice)) continue;
-            count++;
-            gap(box, 8);
-            LinearLayout c = col();
-            pad(c, 12, 12);
-            c.setBackground(outline(surfaceAlt, edge, 12));
-            c.addView(monoLabel(l.name + " · " + money(l.left()), 15, ink, true));
-            meta(c, days < 0 ? "Overdue since " + date(l.due) : "Due tomorrow");
-            if (eligibleText) {
-                if (!db.blocked(l.wa)) actionAccent(c, "Send WhatsApp", R.drawable.ic_message, () -> { popup.dismiss(); instantMessageSheet(l, "WhatsApp"); });
-                if (days < 0 && !db.blocked(l.phone)) actionIcon(c, "Send SMS", R.drawable.ic_bell, false, () -> { popup.dismiss(); instantMessageSheet(l, "SMS"); });
-            }
-            if (eligibleVoice) {
-                if (db.opened(today().toString(), "Voice", l.phone)) meta(c, "Voice call initiated today");
-                else actionIcon(c, "Voice reminder", R.drawable.ic_phone, false, () -> voiceReminderDialog(l, popup));
-            }
-            box.addView(c);
-        }
-        if (count == 0) {
-            copy(box, "No due-tomorrow or overdue reminders today");
-            action(box, "Send WhatsApp to any loan", false, () -> { popup.dismiss(); quickSendSheet(); });
-        }
-        popup.show();
     }
 }

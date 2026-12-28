@@ -23,7 +23,9 @@ CLIENT = os.getenv("GOOGLE_CLIENT_ID", "")
 SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 BASE = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 OWNER = os.getenv("OWNER_GOOGLE_SUB", "")
+OWNER_EMAIL = os.getenv("OWNER_EMAIL", "").strip().lower()
 QR = os.getenv("OWNER_QR_FILE", "")
+OWNER_UPI_ID = os.getenv("OWNER_UPI_ID", "").strip()
 ZONE = timezone(timedelta(hours=5, minutes=30))
 
 # Phase Two §5.3: Opt-in one-way TTS voice adapter (strictly disabled by default).
@@ -36,7 +38,7 @@ TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
 TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "").strip()
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS account(sub TEXT PRIMARY KEY,email TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS account(sub TEXT PRIMARY KEY,email TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',picture TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS session(hash TEXT PRIMARY KEY, sub TEXT REFERENCES account, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS auth(state TEXT PRIMARY KEY, poll TEXT UNIQUE, verifier TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'waiting', sub TEXT REFERENCES account, expires INTEGER NOT NULL);
@@ -96,6 +98,11 @@ def init():
     with connect() as con:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(account)").fetchall()}
+        if "name" not in cols:
+            con.execute("ALTER TABLE account ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+        if "picture" not in cols:
+            con.execute("ALTER TABLE account ADD COLUMN picture TEXT NOT NULL DEFAULT ''")
 
 
 def digest(value):
@@ -198,8 +205,17 @@ def twilio_place_call(to_phone, twiml):
         return str(data.get("sid", "")), str(data.get("status", "queued"))
 
 
-def is_active_account(con, sub):
+def is_owner_row(sub, email):
     if OWNER and sub == OWNER:
+        return True
+    if OWNER_EMAIL and str(email or "").strip().lower() == OWNER_EMAIL:
+        return True
+    return False
+
+
+def is_active_account(con, sub):
+    acct = con.execute("SELECT email FROM account WHERE sub=?", (sub,)).fetchone()
+    if acct and is_owner_row(sub, acct["email"]):
         return True
     row = con.execute(
         "SELECT 1 FROM subscription WHERE sub=? AND status='Approved' AND start<=? AND end>?",
@@ -208,7 +224,11 @@ def is_active_account(con, sub):
 
 
 def account_info(con, sub):
-    owner = bool(OWNER and sub == OWNER)
+    acct = con.execute("SELECT email,name,picture FROM account WHERE sub=?", (sub,)).fetchone()
+    email = acct["email"]
+    name = acct["name"] if acct["name"] else email.split("@", 1)[0]
+    picture = acct["picture"] or ""
+    owner = is_owner_row(sub, email)
     rows = [dict(r) for r in con.execute("""SELECT subscription.id,ref,status,created,start,end,subscription.invoice,
             CASE WHEN outbox.sent IS NOT NULL THEN 'Sent' ELSE 'Queued' END AS receiptEmail
          FROM subscription LEFT JOIN outbox ON subscription.invoice=outbox.invoice
@@ -217,9 +237,9 @@ def account_info(con, sub):
     for r in rows:
         if r["status"] == "Approved" and r["end"] <= today():
             r["status"] = "Expired"
-    email = con.execute("SELECT email FROM account WHERE sub=?", (sub,)).fetchone()[0]
-    return dict(sub=sub, email=email, owner=owner, active=owner or bool(ends), end=max(ends, default=None),
-                receipts=rows, qr=bool(QR and os.path.isfile(QR)), price=50,
+    return dict(sub=sub, email=email, name=name, picture=picture, owner=owner, active=owner or bool(ends),
+                end=max(ends, default=None), receipts=rows, qr=bool(QR and os.path.isfile(QR)),
+                ownerUpiId=OWNER_UPI_ID, price=50,
                 smtpConfigured=bool(os.getenv("SMTP_HOST")),
                 voice=voice_config_status())
 
@@ -290,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
                             (digest(state), digest(poll), verifier, now + 600))
             challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
             args = dict(client_id=CLIENT, redirect_uri=BASE + "/auth/callback", response_type="code",
-                        scope="openid email", state=state, code_challenge=challenge, code_challenge_method="S256",
+                        scope="openid email profile", state=state, code_challenge=challenge, code_challenge_method="S256",
                         prompt="select_account")
             return self.send(200, dict(url="https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(args), poll=poll))
         if path == "/auth/callback" and self.command == "GET":
@@ -318,8 +338,9 @@ class Handler(BaseHTTPRequestHandler):
                 if info.get("email_verified") is not True or not info.get("sub") or not info.get("email", "").lower().endswith("@gmail.com"):
                     raise ValueError("A verified Gmail account is required.")
                 with connect() as con:
-                    con.execute("""INSERT INTO account VALUES (?,?) ON CONFLICT(sub) DO UPDATE SET email=excluded.email""",
-                                (info["sub"], info["email"]))
+                    con.execute("""INSERT INTO account(sub,email,name,picture) VALUES (?,?,?,?)
+                                   ON CONFLICT(sub) DO UPDATE SET email=excluded.email,name=excluded.name,picture=excluded.picture""",
+                                (info["sub"], info["email"], str(info.get("name", ""))[:100], str(info.get("picture", ""))[:300]))
                     con.execute("UPDATE auth SET status='ready',sub=? WHERE state=?", (info["sub"], state))
                 return self.send(200, b"Google sign-in completed. Return to Duewell and tap Finish sign-in.", "text/plain; charset=utf-8")
             except (KeyError, ValueError, OSError):
@@ -386,7 +407,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path.startswith("/voice/"):
                 result = self.voice_route(con, sub, path, data)
             elif path.startswith("/admin/"):
-                if not OWNER or sub != OWNER:
+                acct_row = con.execute("SELECT email FROM account WHERE sub=?", (sub,)).fetchone()
+                if not acct_row or not is_owner_row(sub, acct_row["email"]):
                     raise APIError(403, "Owner access required.")
                 if (self.command, path) == ("GET", "/admin/pending"):
                     rows = con.execute("""SELECT subscription.id,ref,email,created FROM subscription

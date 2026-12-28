@@ -23,7 +23,7 @@ if url and (urlsplit(url).scheme != "https" or not urlsplit(url).hostname):
 open(sys.argv[1], "w").write("package app.duewell.ledger; final class Config { static final String URL = " + json.dumps(url) + "; }")
 PY
 "$tools/aapt2" compile --dir android/res -o "$out/resources.zip"
-"$tools/aapt2" link -I "$sdk" --manifest android/AndroidManifest.xml --java "$out/generated" --version-code 4 --version-name 0.4.0 -o "$out/base.apk" "$out/resources.zip"
+"$tools/aapt2" link -I "$sdk" --manifest android/AndroidManifest.xml --java "$out/generated" --version-code 5 --version-name 0.5.0 -o "$out/base.apk" "$out/resources.zip"
 java -jar "$ECJ_JAR" -proc:none -source 1.8 -target 1.8 -classpath "$sdk" -d "$out/classes" android/src/*.java "$out/generated/app/duewell/ledger/"*.java
 python3 - "$out" <<'PY'
 import pathlib, sys, zipfile
