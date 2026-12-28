@@ -474,8 +474,8 @@ abstract class Ui extends Activity {
 
             LinearLayout box = col();
             box.setBackground(new SpatialGlassDrawable(26,
-                dark ? 0xe61c2530 : 0xf4ffffff, dark ? 0xe611171f : 0xf0f4f1ea,
-                dark ? 0x62b8efdb : 0xffffffff, dark ? 0x20ffffff : 0x28142940,
+                dark ? 0xf518212b : 0xfaffffff, dark ? 0xf50e151d : 0xf6f4f1ea,
+                dark ? 0x6cb8efdb : 0xffffffff, dark ? 0x24ffffff : 0x28142940,
                 dark ? 0x1688ecd0 : 0, false));
             elevate(box, 14f);
             pad(box, 20, 18, 20, 18);
@@ -533,7 +533,7 @@ abstract class Ui extends Activity {
             if (w != null) {
                 w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
                 w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                w.setDimAmount(dark ? 0.66f : 0.40f);
+                w.setDimAmount(dark ? 0.72f : 0.44f);
                 w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
                 w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             }
@@ -563,8 +563,14 @@ abstract class Ui extends Activity {
         private void ensureFooter() {
             if (!hasButtons) {
                 hasButtons = true;
+                View sep = new View(Ui.this);
+                sep.setBackgroundColor(edge);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+                slp.setMargins(0, dp(12), 0, dp(12));
+                LinearLayout parent = (LinearLayout) footer.getParent();
+                parent.addView(sep, parent.indexOfChild(footer), slp);
                 footer.setVisibility(View.VISIBLE);
-                footer.setPadding(0, dp(16), 0, 0);
+                footer.setPadding(0, 0, 0, 0);
             }
         }
 

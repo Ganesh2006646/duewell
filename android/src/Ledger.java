@@ -371,7 +371,7 @@ abstract class Ledger extends Account {
                 });
                 gap(box, 8);
                 LinearLayout row2 = row();
-                TextView smsBtn = buttonWithIcon("Send SMS", R.drawable.ic_bell, false, () -> {
+                TextView smsBtn = buttonWithIcon("Send SMS", R.drawable.ic_sms, false, () -> {
                     dlgSafeDismiss(currentDetail[0]);
                     instantMessageSheet(l, "SMS");
                 });

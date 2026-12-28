@@ -80,9 +80,9 @@ public final class Main extends Ledger {
         splash.addView(center, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         setContentView(splash);
 
-        logo.setScaleX(0.68f); logo.setScaleY(0.68f); logo.setAlpha(0f);
-        word.setAlpha(0f); word.setTranslationY(dp(12));
-        sub.setAlpha(0f);
+        logo.setScaleX(0.84f); logo.setScaleY(0.84f); logo.setAlpha(0.45f);
+        word.setAlpha(0.35f); word.setTranslationY(dp(10));
+        sub.setAlpha(0.25f);
         logo.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420)
             .setInterpolator(new OvershootInterpolator(1.5f)).start();
         word.animate().alpha(1f).translationY(0f).setStartDelay(120).setDuration(320).start();
@@ -188,9 +188,13 @@ public final class Main extends Ledger {
         hgap(header, 12);
         LinearLayout wordWrap = col();
         wordWrap.addView(label("Duewell", 20, ink, true));
-        wordWrap.addView(label(demo ? "Local workspace" : profile.optString("name", profile.optString("email", "Member")), 11, muted, false));
+        String subText = db == null ? "Personal INR ledger"
+            : (demo ? "Local workspace" : profile.optString("name", profile.optString("email", "Member")));
+        wordWrap.addView(label(subText, 11, muted, false));
         spread(header, wordWrap);
-        if (!demo && profile != null && !profile.optString("email").isEmpty()) {
+        if (db == null) {
+            header.addView(tag("INR", accent, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
+        } else if (!demo && profile != null && !profile.optString("email").isEmpty()) {
             header.addView(tag(profile.optBoolean("owner") ? "Owner" : "Member", accent, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
         } else {
             header.addView(tag("Local", muted, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
@@ -311,9 +315,9 @@ public final class Main extends Ledger {
 
         // ONLY TWO primary quick actions requested on Main Page: Multi-send WhatsApp & Auto dialer!
         LinearLayout dual = row();
-        quickAction(dual, R.drawable.ic_message, "Multi-send", "WhatsApp batch", MINT, () -> multiSendDialog("wa"));
+        quickAction(dual, R.drawable.ic_message, "Multi-send", "WhatsApp batch", accent, () -> multiSendDialog("wa"));
         hgap(dual, 10);
-        quickAction(dual, R.drawable.ic_phone, "Auto dialer", "Voice sequence", EMBER, () -> multiSendDialog("dial"));
+        quickAction(dual, R.drawable.ic_phone, "Auto dialer", "Voice sequence", warning, () -> multiSendDialog("dial"));
         body.addView(dual);
         gap(body, 22);
 
@@ -634,7 +638,7 @@ public final class Main extends Ledger {
         CheckBox includeAmt = check(reminders, "Include amount in Telugu voice script", voiceIncludeAmount());
         includeAmt.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean(prefKey("voice_include_amount"), on).apply());
         action(reminders, "Edit 15 Telugu templates", false, this::templates);
-        actionIcon(reminders, "Voice clips (" + VoiceClips.savedCount(this) + "/4 saved)", R.drawable.ic_phone, false, this::voiceClipsDialog);
+        actionIcon(reminders, "Voice clips (" + VoiceClips.savedCount(this) + "/4 saved)", R.drawable.ic_activity, false, this::voiceClipsDialog);
 
         // 2. Payment detection
         LinearLayout suggest = card(body);
