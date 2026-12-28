@@ -267,10 +267,10 @@ abstract class Ledger extends Account {
     String draftMessageFor(Store.Loan l, String channel, String receiver) {
         long days = ChronoUnit.DAYS.between(today(), LocalDate.parse(l.due));
         if (days == 0) {
-            return "Hi " + l.name + ", just a friendly reminder that " + money(l.left()) + " is due today (" + date(l.due) + "). Thanks";
+            return "Hi " + l.name + ", just a friendly reminder that " + money(l.left()) + " is due today (" + date(l.due) + "). Thanks.";
         }
         if (days > 1) {
-            return "Hi " + l.name + ", a quick note about " + money(l.left()) + " due on " + date(l.due) + ". Thank you";
+            return "Hi " + l.name + ", a quick note about " + money(l.left()) + " due on " + date(l.due) + ". Thank you.";
         }
         boolean overdue = days < 0;
         int min = overdue ? 5 : 0, range = overdue ? 10 : 5;
@@ -685,7 +685,9 @@ abstract class Ledger extends Account {
         StringBuffer rendered = new StringBuffer();
         while (keys.find()) keys.appendReplacement(rendered, java.util.regex.Matcher.quoteReplacement(data.get(keys.group())));
         keys.appendTail(rendered);
-        return rendered.toString() + " Reply STOP to opt out";
+        String body = rendered.toString().trim();
+        String sep = (body.endsWith(".") || body.endsWith("?") || body.endsWith("!")) ? " " : ". ";
+        return body + sep + "Reply STOP to opt out.";
     }
 
     void templates() {
