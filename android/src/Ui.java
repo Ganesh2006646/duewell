@@ -31,6 +31,7 @@ abstract class Ui extends Activity {
     boolean dark = true;
     FrameLayout shell;
     AuroraBackdropView aurora;
+    OrbitalMotionView orbitals;
     LinearLayout root, body, nav;
     ScrollView scroll;
     String tab = "Dashboard";
@@ -40,6 +41,7 @@ abstract class Ui extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("duewell", MODE_PRIVATE);
         dark = prefs.getBoolean("dark", true);
+        getWindow().setBackgroundDrawable(new ColorDrawable(dark ? 0xff080b10 : IVORY));
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
         }
@@ -230,6 +232,74 @@ abstract class Ui extends Activity {
             }
             return false;
         });
+    }
+
+    void attachTilt3D(View v) {
+        if (reducedMotion()) return;
+        float dist = getResources().getDisplayMetrics().density * 7200f;
+        v.setCameraDistance(dist);
+        v.setOnTouchListener((view, ev) -> {
+            if (reducedMotion()) return false;
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                float cx = view.getWidth() / 2f, cy = view.getHeight() / 2f;
+                if (cx > 0 && cy > 0) {
+                    float rx = -((ev.getY() - cy) / cy) * 5.2f;
+                    float ry = ((ev.getX() - cx) / cx) * 6.5f;
+                    view.animate().rotationX(rx).rotationY(ry).scaleX(0.985f).scaleY(0.985f)
+                        .setDuration(action == MotionEvent.ACTION_DOWN ? 100 : 40).start();
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                view.animate().rotationX(0f).rotationY(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(380).setInterpolator(new OvershootInterpolator(1.6f)).start();
+            }
+            return false;
+        });
+    }
+
+    void startFloat3D(View v, float ampDp, float rotDeg, long periodMs) {
+        if (reducedMotion()) return;
+        float dist = getResources().getDisplayMetrics().density * 6800f;
+        v.setCameraDistance(dist);
+        android.animation.ObjectAnimator ty = android.animation.ObjectAnimator.ofFloat(v, "translationY", -dp(ampDp), dp(ampDp));
+        android.animation.ObjectAnimator rx = android.animation.ObjectAnimator.ofFloat(v, "rotationX", -rotDeg, rotDeg);
+        android.animation.ObjectAnimator ry = android.animation.ObjectAnimator.ofFloat(v, "rotationY", -rotDeg * 1.3f, rotDeg * 1.3f);
+        android.animation.AnimatorSet set = new android.animation.AnimatorSet();
+        set.playTogether(ty, rx, ry);
+        for (android.animation.ObjectAnimator a : new android.animation.ObjectAnimator[]{ty, rx, ry}) {
+            a.setDuration(periodMs);
+            a.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+            a.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            a.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+        }
+        rx.setStartDelay(280);
+        ry.setStartDelay(520);
+        set.start();
+        v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {}
+            @Override public void onViewDetachedFromWindow(View view) { set.cancel(); }
+        });
+    }
+
+    FrameLayout imageCard(int resId, int heightDp, float radiusDp) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackground(heroGlassBg(radiusDp));
+        frame.setClipToOutline(true);
+        frame.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(radiusDp));
+            }
+        });
+        elevate(frame, 10f);
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(resId);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        frame.addView(iv, new FrameLayout.LayoutParams(-1, dp(heightDp)));
+        View rim = new View(this);
+        rim.setBackground(new SpatialGlassDrawable(radiusDp, 0x00000000, 0x33080b10, 0x70b8efdb, 0x22ffffff, 0, false));
+        frame.addView(rim, new FrameLayout.LayoutParams(-1, dp(heightDp)));
+        return frame;
     }
 
     void elevate(View v, float dpHeight) {
@@ -608,6 +678,11 @@ abstract class Ui extends Activity {
         aurora = new AuroraBackdropView(this);
         aurora.setTheme(dark);
         shell.addView(aurora, new FrameLayout.LayoutParams(-1, -1));
+
+        // Layer 0.5: Living 3D orbital facets & glowing depth spheres
+        orbitals = new OrbitalMotionView(this);
+        orbitals.configure(dark, !reducedMotion());
+        shell.addView(orbitals, new FrameLayout.LayoutParams(-1, -1));
 
         // Layer 1: Scrollable Spatial UI content + floating pill dock
         root = col();

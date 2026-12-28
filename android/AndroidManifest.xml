@@ -23,10 +23,20 @@
       <action android:name="android.intent.action.SEND"/>
       <data android:mimeType="audio/mp4"/>
     </intent>
+    <intent>
+      <action android:name="android.intent.action.VIEW"/>
+      <data android:scheme="upi"/>
+    </intent>
   </queries>
   <application android:label="Duewell" android:icon="@drawable/mark" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
-    <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize">
+    <activity android:name=".Main" android:exported="true" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="duewell" android:host="auth-done"/>
+      </intent-filter>
     </activity>
     <service android:name=".PaymentListener"
              android:label="Duewell Payment Suggestions"

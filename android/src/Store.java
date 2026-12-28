@@ -473,6 +473,22 @@ final class Store extends SQLiteOpenHelper {
 
     void release(String id) { getWritableDatabase().delete("handoff", "id=?", new String[]{id}); }
 
+    void deleteLoan(String id) {
+        if (id == null || id.isEmpty()) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("payment", "loan=?", new String[]{id});
+            db.delete("handoff", "loan=?", new String[]{id});
+            db.delete("voice_log", "loan_id=?", new String[]{id});
+            db.delete("payment_suggestion", "matched_loan_id=?", new String[]{id});
+            db.delete("loan", "id=?", new String[]{id});
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     static long parseAmount(String value) {
         if (value == null || !value.matches("[0-9]{1,10}(\\.[0-9]{1,2})?")) {
             throw new IllegalArgumentException("Enter INR with up to two decimal places.");

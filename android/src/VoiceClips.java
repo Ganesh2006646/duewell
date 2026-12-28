@@ -61,8 +61,12 @@ final class VoiceClips {
 
     int recordingSlot() { return recordingSlot; }
 
-    @SuppressWarnings("deprecation")
     void startRecording(Context ctx, int slot) throws IOException {
+        startRecording(ctx, slot, null);
+    }
+
+    @SuppressWarnings("deprecation")
+    void startRecording(Context ctx, int slot, Runnable onMaxDuration) throws IOException {
         stopPlayback();
         stopRecording();
         File target = clipFile(ctx, slot);
@@ -74,6 +78,12 @@ final class VoiceClips {
             r.setAudioEncodingBitRate(64000);
             r.setAudioSamplingRate(22050);
             r.setMaxDuration(30_000);
+            r.setOnInfoListener((mr, what, extra) -> {
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                    stopRecording();
+                    if (onMaxDuration != null) onMaxDuration.run();
+                }
+            });
             r.setOutputFile(target.getAbsolutePath());
             r.prepare();
             r.start();

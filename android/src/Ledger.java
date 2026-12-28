@@ -277,15 +277,19 @@ abstract class Ledger extends Account {
         c.setContentDescription(l.name + ", " + money(l.left()) + ", " + st + ". Open loan");
     }
 
+    private int lastSlotUsed = 0;
+
     /** Telugu-in-English (Tenglish) draft message for any open loan. */
     String draftMessageFor(Store.Loan l, String channel, String receiver) {
         ensureTenglishTemplates();
         long days = ChronoUnit.DAYS.between(today(), LocalDate.parse(l.due));
         if (days == 0) {
+            lastSlotUsed = 100;
             return "Namaskaram " + l.name + " garu, ee roju (" + date(l.due) + ") " + money(l.left())
                 + " due undi ani chinna reminder. Thank you. Vaddu ante STOP ani reply ivvandi.";
         }
         if (days > 1) {
+            lastSlotUsed = 101;
             return "Hi " + l.name + ", " + money(l.left()) + " repayment " + date(l.due)
                 + " roju due undi ani gurtu chestunnanu. Dhanyavadalu. Vaddu ante STOP ani reply ivvandi.";
         }
@@ -293,8 +297,11 @@ abstract class Ledger extends Account {
         int min = overdue ? 5 : 0, range = overdue ? 10 : 5;
         int prev = db.priorSlot(channel, receiver);
         int slot = prev < min || prev >= min + range ? min : min + (prev - min + 1) % range;
+        lastSlotUsed = slot;
         return message(slot, l);
     }
+
+    int lastDraftSlot() { return lastSlotUsed; }
 
     void instantMessageSheet(Store.Loan l, String channel) {
         String receiver = "SMS".equals(channel) ? l.phone : (l.wa.isEmpty() ? l.phone : l.wa);
@@ -325,10 +332,13 @@ abstract class Ledger extends Account {
         GlassSheet dlg = sheetDialog(channel + " reminder", box).negative("Cancel");
         actionAccent(box, "Open in " + channel, R.drawable.ic_message, () -> {
             String handoffId = UUID.randomUUID().toString();
-            int slot = ChronoUnit.DAYS.between(today(), LocalDate.parse(l.due)) < 0 ? 5 : 0;
-            db.reserve(handoffId, l.id, today().toString(), channel, receiver, slot);
-            if (!openMessageDraft(channel, receiver, text)) db.release(handoffId);
-            else dlg.dismiss();
+            boolean reserved = db.reserve(handoffId, l.id, today().toString(), channel, receiver, lastSlotUsed);
+            if (!openMessageDraft(channel, receiver, text)) {
+                if (reserved) db.release(handoffId);
+            } else {
+                if (!reserved) note("Ee roju already " + channel + " draft open chesaru.");
+                dlg.dismiss();
+            }
         });
         action(box, "Copy message", false, () -> {
             android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -385,7 +395,7 @@ abstract class Ledger extends Account {
                 row2.addView(qrBtn, lp2);
                 box.addView(row2);
                 if (VoiceClips.savedCount(this) > 0) {
-                    actionIcon(box, "Share voice clip", R.drawable.ic_phone, false, () -> {
+                    actionIcon(box, "Share voice clip", R.drawable.ic_activity, false, () -> {
                         dlgSafeDismiss(currentDetail[0]);
                         pickClipToShare(l);
                     });
@@ -434,6 +444,18 @@ abstract class Ledger extends Account {
                 voiceReminderDialog(l, null);
             });
         }
+        action(box, "Delete loan", false, () -> {
+            LinearLayout cb = col();
+            copy(cb, l.name + " loan & payment history permanently delete avuthundi.");
+            sheetDialog("Delete " + l.name + "?", cb)
+                .negative("Cancel")
+                .positive("Delete", () -> {
+                    db.deleteLoan(l.id);
+                    dlgSafeDismiss(currentDetail[0]);
+                    render();
+                    note("Loan deleted");
+                }, true).show();
+        });
 
         // Section 4: Consent & opt-out
         if (!l.phone.isEmpty() || !l.wa.isEmpty()) {
@@ -756,7 +778,14 @@ abstract class Ledger extends Account {
                     voiceClips.stopRecording(); reopen.run(); return;
                 }
                 Runnable start = () -> {
-                    try { voiceClips.startRecording(this, slot); reopen.run(); note("Recording clip " + slot); }
+                    try {
+                        voiceClips.startRecording(this, slot, () -> runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed() && ref[0] != null && ref[0].isShowing()) reopen.run();
+                            note("Clip " + slot + " reached 30s limit & saved.");
+                        }));
+                        reopen.run();
+                        note("Recording clip " + slot);
+                    }
                     catch (IOException ex) { note("Could not start microphone"); }
                 };
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -877,7 +906,12 @@ abstract class Ledger extends Account {
             Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/json").putExtra(Intent.EXTRA_TITLE, "duewell-" + today() + ".json");
             startActivityForResult(picker, 61);
-        } catch (JSONException | IOException | ActivityNotFoundException ex) { note("Export unavailable"); }
+        } catch (JSONException | IOException | ActivityNotFoundException ex) {
+            //noinspection ResultOfMethodCallIgnored
+            pendingExportFile().delete();
+            prefs.edit().remove("pending_export_scope").apply();
+            note("Export unavailable");
+        }
     }
 
     @Override public void onDestroy() {

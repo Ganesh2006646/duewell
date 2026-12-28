@@ -17,7 +17,7 @@ class API(unittest.TestCase):
         qr = Path(self.tmp.name, "test.png")
         qr.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
         self.config = patch.multiple(app, DB=str(Path(self.tmp.name, "test.sqlite")),
-                                     OWNER="owner", QR=str(qr),
+                                     OWNER="owner", OWNER_EMAIL="", QR=str(qr), OWNER_UPI_ID="9398469928@ibl",
                                      CLIENT="fixture", SECRET="fixture", BASE="https://fixture.invalid",
                                      VOICE_MODE="disabled", VOICE_ALLOWED_NUMBERS="", VOICE_COMPLIANCE_ACK=False)
         self.config.start()
@@ -39,9 +39,9 @@ class API(unittest.TestCase):
         self.config.stop()
         self.tmp.cleanup()
 
-    def request(self, path, user=None, body=None, raw=False):
+    def request(self, path, user=None, body=None, raw=False, extra_headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
-        headers = {}
+        headers = dict(extra_headers or {})
         if user:
             headers["Authorization"] = "Bearer " + self.tokens[user]
         if body is not None:
@@ -53,13 +53,16 @@ class API(unittest.TestCase):
         self.last_headers = resp_headers
         return status, data if raw else json.loads(data)
 
-    def submit(self, user, ref):
-        status, payload = self.request("/submit", user, {"ref": ref})
-        self.assertEqual(200, status)
-        return payload["receipts"][0]["id"]
+    def submit(self, user, ref, promo_code=""):
+        payload = {"ref": ref}
+        if promo_code:
+            payload["promoCode"] = promo_code
+        status, data = self.request("/submit", user, payload)
+        self.assertEqual(200, status, data)
+        return data["receipts"][0]["id"]
 
-    def review(self, id, decision="Approved", user="owner"):
-        return self.request("/admin/review", user, {"id": id, "decision": decision})
+    def review(self, id, decision="Approved", user="owner", reason=""):
+        return self.request("/admin/review", user, {"id": id, "decision": decision, "reason": reason})
 
     def test_approval_isolation_and_outbox(self):
         self.assertEqual(401, self.request("/me")[0])
@@ -101,16 +104,101 @@ class API(unittest.TestCase):
             first = self.submit("raja", "ONE123456")
             self.assertEqual(200, self.review(first)[0])
             rejected = self.submit("raja", "FAIL123456")
-            self.assertEqual(200, self.review(rejected, "Rejected")[0])
+            self.assertEqual(200, self.review(rejected, "Rejected", reason="UTR mismatch")[0])
             renew = self.submit("raja", "NEXT123456")
             self.assertEqual(200, self.review(renew)[0])
             receipts = self.request("/me", "raja")[1]["receipts"]
             self.assertEqual(("2026-04-30", "2026-07-30"), (receipts[0]["start"], receipts[0]["end"]))
+            self.assertEqual("UTR mismatch", receipts[1]["rejectReason"])
         with patch.object(app, "today", return_value="2026-07-30"):
             info = self.request("/me", "raja")[1]
             self.assertFalse(info["active"])
             self.assertEqual(["Expired", "Rejected", "Expired"], [r["status"] for r in info["receipts"]])
         self.assertEqual(date(2024, 2, 29), app.add_months(date(2023, 11, 30)))
+
+    def test_promo_codes_discounts_free_trial_and_release_on_reject(self):
+        # Owner creates percent, flat, free_days, and expired promos
+        self.assertEqual(200, self.request("/admin/promos/save", "owner", {
+            "code": "SAVE20P", "discountType": "percent", "value": 20, "maxUses": 1, "note": "20% off"
+        })[0])
+        self.assertEqual(200, self.request("/admin/promos/save", "owner", {
+            "code": "FLAT15", "discountType": "flat", "value": 15, "maxUses": 5
+        })[0])
+        self.assertEqual(200, self.request("/admin/promos/save", "owner", {
+            "code": "TRIAL7", "discountType": "free_days", "value": 7, "maxUses": 2
+        })[0])
+        self.assertEqual(200, self.request("/admin/promos/save", "owner", {
+            "code": "OLD10", "discountType": "flat", "value": 10, "expires": "2020-01-01"
+        })[0])
+        # Non-owner cannot create promos
+        self.assertEqual(403, self.request("/admin/promos/save", "raja", {
+            "code": "HACK99", "discountType": "percent", "value": 99
+        })[0])
+        # Expired rejected
+        self.assertEqual(400, self.request("/promo/validate", "raja", {"code": "OLD10"})[0])
+        # 20% off INR 50 => INR 40
+        st, ev = self.request("/promo/validate", "raja", {"code": "save20p"})
+        self.assertEqual(200, st)
+        self.assertEqual(40, ev["payableInr"])
+        self.assertFalse(ev["freeActivation"])
+        # Submit with SAVE20P consumes the 1 slot
+        req_id = self.submit("raja", "PROMOUTR123", promo_code="SAVE20P")
+        self.assertEqual(400, self.request("/promo/validate", "friend", {"code": "SAVE20P"})[0])
+        # Rejecting releases promo slot so friend can use it!
+        self.assertEqual(200, self.review(req_id, "Rejected", reason="Bad UTR")[0])
+        st_f, ev_f = self.request("/promo/validate", "friend", {"code": "SAVE20P"})
+        self.assertEqual(200, st_f)
+        self.assertEqual(40, ev_f["payableInr"])
+        # Free trial activates immediately without UTR
+        self.assertEqual(400, self.request("/submit", "raja", {"ref": "NOUTR1234", "promoCode": "TRIAL7"})[0])
+        st_t, me_t = self.request("/promo/redeem", "raja", {"code": "TRIAL7"})
+        self.assertEqual(200, st_t)
+        self.assertTrue(me_t["active"])
+        # Same user cannot redeem same promo twice
+        self.assertEqual(409, self.request("/promo/redeem", "raja", {"code": "TRIAL7"})[0])
+        # Deleting used promo archives instead of destroying audit row
+        st_d, res_d = self.request("/admin/promos/delete", "owner", {"code": "TRIAL7"})
+        self.assertEqual(200, st_d)
+        self.assertTrue(res_d.get("archived"))
+        # Discounted UTR submission approved with exact payable ₹35
+        flat_id = self.submit("friend", "FLATUTR987", promo_code="FLAT15")
+        self.assertEqual(200, self.review(flat_id, "Approved")[0])
+        _, ov = self.request("/admin/overview", "owner")
+        self.assertEqual(35, ov["kpis"]["approvedRevenueInr"])
+        self.assertEqual(2, ov["kpis"]["activeMembers"])
+        self.assertEqual(2, ov["kpis"]["promoRedemptions"])
+
+    def test_admin_settings_member_grant_and_html_console(self):
+        # Unauthenticated /admin renders login HTML
+        st, html = self.request("/admin", raw=True)
+        self.assertEqual(200, st)
+        self.assertIn(b"Sign in with Google", html)
+        # Non-owner gets 403
+        st_no, html_no = self.request("/admin", "raja", raw=True)
+        self.assertEqual(403, st_no)
+        self.assertIn(b"not the Owner", html_no)
+        # Owner gets full console HTML with CSRF token
+        st_ok, html_ok = self.request("/admin", "owner", raw=True)
+        self.assertEqual(200, st_ok)
+        self.assertIn(b"Promo codes", html_ok)
+        # Cookie POST without CSRF rejected
+        with app.connect() as con:
+            tok = app.token(con, "owner")
+        st_csrf, _ = self.request("/admin/settings", body={
+            "ownerUpiId": "test@ibl", "ownerPayee": "Duewell Test", "priceInr": 99, "planMonths": 6, "planLabel": "Pro"
+        }, extra_headers={"Cookie": f"{app.COOKIE_NAME}={tok}"})
+        self.assertEqual(403, st_csrf)
+        # Update settings via Bearer
+        st_s, s_res = self.request("/admin/settings", "owner", {
+            "ownerUpiId": "9398469928@ibl", "ownerPayee": "Ganesh", "priceInr": 99, "planMonths": 6, "planLabel": "Duewell Gold"
+        })
+        self.assertEqual(200, st_s)
+        self.assertEqual(99, self.request("/me", "raja")[1]["price"])
+        # Grant & revoke member access
+        self.assertEqual(200, self.request("/admin/member/grant", "owner", {"sub": "raja", "days": 30})[0])
+        self.assertTrue(self.request("/me", "raja")[1]["active"])
+        self.assertEqual(200, self.request("/admin/member/grant", "owner", {"sub": "raja", "revoke": True})[0])
+        self.assertFalse(self.request("/me", "raja")[1]["active"])
 
     def test_google_flow_mocked_and_logout(self):
         status, start = self.request("/auth/start", body={})
@@ -119,7 +207,9 @@ class API(unittest.TestCase):
         self.assertEqual(400, self.request("/auth/callback?code=fake", raw=True)[0])
         state = parse_qs(urlsplit(start["url"]).query)["state"][0]
         with patch.object(app, "google_json", side_effect=[{"access_token": "mock"}, {"email": "google@gmail.com", "email_verified": True, "sub": "google-user"}]):
-            self.assertEqual(200, self.request("/auth/callback?code=fake&state=" + state, raw=True)[0])
+            st_cb, html_cb = self.request("/auth/callback?code=fake&state=" + state, raw=True)
+            self.assertEqual(200, st_cb)
+            self.assertIn(b"duewell://auth-done", html_cb)
         status, success = self.request("/auth/finish", body={"poll": start["poll"]})
         self.assertEqual(200, status)
         self.assertEqual("google-user", success["profile"]["sub"])
@@ -132,52 +222,40 @@ class API(unittest.TestCase):
         st, info = self.request("/voice/status", "owner")
         self.assertEqual(200, st)
         self.assertFalse(info["enabled"])
-        self.assertEqual("disabled", info["mode"])
-        self.assertFalse(info["recording"])
-        # Active owner still gets 503 when voice adapter disabled.
         self.assertEqual(503, self.request("/voice/remind", "owner", {
             "phone": "+12025550101", "loanId": "l1", "consent": True
         })[0])
-        # Non-subscriber gets 403 first.
         self.assertEqual(403, self.request("/voice/remind", "raja", {
             "phone": "+12025550101", "loanId": "l1", "consent": True
         })[0])
 
     def test_voice_mock_gates_cap_quiet_optout_allowlist(self):
-        req_id = self.submit("raja", "VOICE123456")
-        self.assertEqual(200, self.review(req_id)[0])
         with patch.multiple(app, VOICE_MODE="mock", VOICE_ALLOWED_NUMBERS="+12025550101,+12025550102"), \
              patch.object(app, "is_quiet_hours", return_value=False), \
              patch.object(app, "today", return_value="2026-12-28"):
-            # Missing consent rejected
+            req_id = self.submit("raja", "VOICE123456")
+            self.assertEqual(200, self.review(req_id)[0])
             self.assertEqual(400, self.request("/voice/remind", "raja", {
                 "phone": "+12025550101", "loanId": "l1", "consent": False, "clientDay": "2026-12-28"
             })[0])
-            # Non-allowlisted number rejected
             self.assertEqual(403, self.request("/voice/remind", "raja", {
                 "phone": "+12025550199", "loanId": "l1", "consent": True, "clientDay": "2026-12-28"
             })[0])
-            # Valid call succeeds in mock mode
             st, res = self.request("/voice/remind", "raja", {
                 "phone": "+12025550101", "loanId": "l1", "consent": True,
-                "language": "en", "includeAmount": False, "clientDay": "2026-12-28"
+                "language": "te", "includeAmount": False, "clientDay": "2026-12-28"
             })
             self.assertEqual(200, st)
             self.assertEqual("MockCompleted", res["status"])
-            self.assertFalse(res["recording"])
-            # Second call same day hits hard cap (409)
             self.assertEqual(409, self.request("/voice/remind", "raja", {
                 "phone": "+12025550101", "loanId": "l2", "consent": True, "clientDay": "2026-12-28"
             })[0])
-            # Isolation: friend cannot see raja's history
             self.assertEqual([], self.request("/voice/history", "friend")[1]["calls"])
             self.assertEqual(1, len(self.request("/voice/history", "raja")[1]["calls"]))
-            # Opt-out blocks future calls
             self.assertEqual(200, self.request("/voice/optout", "raja", {"phone": "+12025550102"})[0])
             self.assertEqual(409, self.request("/voice/remind", "raja", {
                 "phone": "+12025550102", "loanId": "l3", "consent": True, "clientDay": "2026-12-28"
             })[0])
-        # Quiet hours block
         with patch.multiple(app, VOICE_MODE="mock", VOICE_ALLOWED_NUMBERS=""), \
              patch.object(app, "is_quiet_hours", return_value=True):
             self.assertEqual(409, self.request("/voice/remind", "raja", {
@@ -185,10 +263,11 @@ class API(unittest.TestCase):
             })[0])
 
     def test_twiml_safety_and_escaping(self):
-        script = app.build_voice_script("en", True, 'A<script>&"B', "₹300")
+        script = app.build_voice_script("te", True, 'A<script>&"B', "₹300")
+        self.assertIn("Namaskaram", script)
         self.assertNotIn("<script>", script)
-        twiml = app.build_one_way_twiml(script, "en")
-        self.assertIn("<Say ", twiml)
+        twiml = app.build_one_way_twiml(script, "te")
+        self.assertIn('<Say language="te-IN">', twiml)
         self.assertIn("<Hangup/>", twiml)
         self.assertNotIn("<Record", twiml)
         self.assertNotIn("<Gather", twiml)

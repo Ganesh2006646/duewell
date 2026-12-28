@@ -21,14 +21,17 @@ public final class Main extends Ledger {
     String query = "", filter = "All";
     boolean receiverRegistered;
     boolean splashShown;
+    JSONObject appliedPromo;
     final Handler uiHandler = new Handler(Looper.getMainLooper());
     final List<Store.Loan> batchQueue = new ArrayList<>();
     int batchIndex = 0;
+    long batchLaunchedAt = 0L;
+    boolean batchActive = false;
     String batchMode = ""; // "wa" | "dial"
 
     final BroadcastReceiver suggestionReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (db != null && "Dashboard".equals(tab) && !isFinishing() && !isDestroyed()) render();
+            if (db != null && "app".equals(authStage) && "Dashboard".equals(tab) && !isFinishing() && !isDestroyed()) render();
         }
     };
 
@@ -37,6 +40,8 @@ public final class Main extends Ledger {
         if (state != null) {
             tab = state.getString("tab", "Dashboard");
             splashShown = state.getBoolean("splashShown", true);
+            authStage = state.getString("authStage", "welcome");
+            journeyIndex = state.getInt("journeyIndex", 0);
         }
         if (!splashShown && !reducedMotion()) {
             showAnimatedSplash(() -> {
@@ -51,7 +56,7 @@ public final class Main extends Ledger {
         }
     }
 
-    /** Animated Duewell logo splash with spring scale-in & ring spinner transition. */
+    /** Smooth animated Duewell logo splash visible from frame 1 (no black/empty frame!). */
     private void showAnimatedSplash(Runnable onDone) {
         palette();
         FrameLayout splash = new FrameLayout(this);
@@ -59,47 +64,61 @@ public final class Main extends Ledger {
         bgView.setTheme(dark);
         splash.addView(bgView, new FrameLayout.LayoutParams(-1, -1));
 
+        OrbitalMotionView orb = new OrbitalMotionView(this);
+        orb.configure(dark, true);
+        splash.addView(orb, new FrameLayout.LayoutParams(-1, -1));
+
         LinearLayout center = col();
         center.setGravity(Gravity.CENTER);
         FrameLayout logo = new FrameLayout(this);
-        logo.setBackground(heroGlassBg(24));
-        elevate(logo, 12f);
-        logo.addView(label("D", 34, MINT, true), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        center.addView(logo, new LinearLayout.LayoutParams(dp(84), dp(84)));
+        logo.setBackground(heroGlassBg(26));
+        elevate(logo, 14f);
+        logo.addView(label("D", 38, MINT, true), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        center.addView(logo, new LinearLayout.LayoutParams(dp(92), dp(92)));
         gap(center, 18);
-        TextView word = label("Duewell", 26, ink, true);
+        TextView word = label("Duewell", 28, ink, true);
         center.addView(word);
         gap(center, 6);
         TextView sub = label("Personal receivables ledger", 12, muted, false);
         center.addView(sub);
         gap(center, 24);
         ProgressBar spinner = new ProgressBar(this);
-        spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(MINT));
+        spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(dark ? MINT : accent));
         center.addView(spinner, new LinearLayout.LayoutParams(dp(26), dp(26)));
 
         splash.addView(center, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         setContentView(splash);
 
-        logo.setScaleX(0.84f); logo.setScaleY(0.84f); logo.setAlpha(0.45f);
-        word.setAlpha(0.35f); word.setTranslationY(dp(10));
-        sub.setAlpha(0.25f);
-        logo.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420)
-            .setInterpolator(new OvershootInterpolator(1.5f)).start();
-        word.animate().alpha(1f).translationY(0f).setStartDelay(120).setDuration(320).start();
-        sub.animate().alpha(1f).setStartDelay(220).setDuration(280).start();
+        logo.setScaleX(0.86f); logo.setScaleY(0.86f);
+        logo.setCameraDistance(getResources().getDisplayMetrics().density * 5200f);
+        logo.setRotationY(-14f);
+        logo.animate().scaleX(1f).scaleY(1f).rotationY(0f).setDuration(480)
+            .setInterpolator(new OvershootInterpolator(1.35f)).start();
+        word.setTranslationY(dp(8));
+        word.animate().translationY(0f).setDuration(380).start();
 
         uiHandler.postDelayed(() -> {
             if (!isFinishing() && !isDestroyed()) onDone.run();
-        }, 900);
+        }, 950);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
         handleDeepLink(intent);
     }
 
     private void handleDeepLink(Intent intent) {
-        if (db == null || intent == null) return;
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data != null && "duewell".equals(data.getScheme()) && "auth-done".equals(data.getHost())) {
+            intent.setData(null);
+            if (!Config.URL.isEmpty() && !poll.isEmpty() && bearer.isEmpty()) {
+                finishLogin(false);
+            }
+            return;
+        }
+        if (db == null || !"app".equals(authStage)) return;
         String target = intent.getStringExtra("open");
         if ("suggestions".equals(target)) { intent.removeExtra("open"); reviewSuggestions(); }
         else if ("multisend".equals(target) || "queue".equals(target)) { intent.removeExtra("open"); multiSendDialog("wa"); }
@@ -113,15 +132,20 @@ public final class Main extends Ledger {
             else registerReceiver(suggestionReceiver, f);
             receiverRegistered = true;
         }
-        // Automatically complete Google OAuth sign-in when returning from browser!
+        // Silently finish OAuth when returning from browser (no annoying toast if user backed out!)
         if (!Config.URL.isEmpty() && !poll.isEmpty() && bearer.isEmpty()) {
-            finishLogin();
+            finishLogin(true);
         }
-        // Continue guided Multi-send / Auto-dialer step when returning from WhatsApp or Dialer!
-        if (batchIndex > 0 && batchIndex < batchQueue.size() && db != null && !isFinishing()) {
-            uiHandler.postDelayed(this::promptNextInBatch, 350);
+        // Silently re-check membership approval if sitting on Paywall!
+        if (splashShown && "paywall".equals(authStage) && hasSession()) {
+            refreshMe(false, null);
         }
-        if (db != null && "Dashboard".equals(tab) && splashShown) render();
+        // Continue guided Multi-send / Auto-dialer step ONLY if user actively launched batch!
+        if (batchActive && batchIndex > 0 && batchIndex < batchQueue.size() && db != null && !isFinishing()
+                && System.currentTimeMillis() - batchLaunchedAt > 900L) {
+            batchLaunchedAt = System.currentTimeMillis();
+            uiHandler.postDelayed(this::promptNextInBatch, 320);
+        }
     }
 
     @Override protected void onPause() {
@@ -136,46 +160,12 @@ public final class Main extends Ledger {
         super.onSaveInstanceState(state);
         state.putString("tab", tab);
         state.putBoolean("splashShown", splashShown);
+        state.putString("authStage", authStage);
+        state.putInt("journeyIndex", journeyIndex);
     }
 
     @Override void landing() {
-        scaffold();
-        ((View) nav.getParent()).setVisibility(View.GONE);
-        gap(body, 28);
-        brand();
-        gap(body, 32);
-
-        LinearLayout hero = col();
-        pad(hero, 22, 24);
-        hero.setBackground(heroGlassBg(28));
-        elevate(hero, 10f);
-        hero.addView(label("Personal ledger for\nmoney you’ve lent", 32, 0xfff4f8f7, true));
-        gap(hero, 10);
-        hero.addView(label("Telugu reminders, PhonePe alert detection, dynamic UPI QRs, multi-send WhatsApp, and Keystore-encrypted storage.", 14, 0xffb3c4d1, false));
-        gap(hero, 20);
-
-        landingLine(hero, R.drawable.ic_message, "Multi-send WhatsApp (Telugu) + Auto dialer");
-        landingLine(hero, R.drawable.ic_activity, "On-device PhonePe / GPay payment alerts");
-        landingLine(hero, R.drawable.ic_lock, "Hardware-backed AES-256-GCM encryption");
-        gap(hero, 20);
-
-        if (!Config.URL.isEmpty()) {
-            hero.addView(capsuleButton("Sign in with Google", R.drawable.ic_shield, false, this::beginLogin));
-            if (!poll.isEmpty()) action(hero, "Finish sign-in", false, this::finishLogin);
-            action(hero, "Open local mode", false, this::startDemo);
-        } else {
-            hero.addView(capsuleButton("Open Duewell", R.drawable.ic_chevron_right, false, this::startDemo));
-        }
-        body.addView(hero);
-    }
-
-    private void landingLine(LinearLayout into, int iconRes, String text) {
-        LinearLayout r = row();
-        r.addView(iconBox(iconRes, 32, 15, MINT, 0x441c2c3b));
-        hgap(r, 12);
-        spread(r, label(text, 13, 0xffe4edf2, false));
-        into.addView(r);
-        gap(into, 10);
+        OnboardingViews.renderStage(this);
     }
 
     void brand() {
@@ -188,14 +178,11 @@ public final class Main extends Ledger {
         hgap(header, 12);
         LinearLayout wordWrap = col();
         wordWrap.addView(label("Duewell", 20, ink, true));
-        String subText = db == null ? "Personal INR ledger"
-            : (demo ? "Local workspace" : profile.optString("name", profile.optString("email", "Member")));
+        String subText = demo ? "Local workspace" : profile.optString("name", profile.optString("email", "Member"));
         wordWrap.addView(label(subText, 11, muted, false));
         spread(header, wordWrap);
-        if (db == null) {
-            header.addView(tag("INR", accent, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
-        } else if (!demo && profile != null && !profile.optString("email").isEmpty()) {
-            header.addView(tag(profile.optBoolean("owner") ? "Owner" : "Member", accent, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
+        if (!demo && profile != null && !profile.optString("email").isEmpty()) {
+            header.addView(tag(profile.optBoolean("owner") ? "Owner" : "Pro", accent, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
         } else {
             header.addView(tag("Local", muted, surfaceAlt), new LinearLayout.LayoutParams(-2, -2));
         }
@@ -203,7 +190,12 @@ public final class Main extends Ledger {
     }
 
     @Override void render() {
-        if (db == null) { landing(); return; }
+        if (db == null || !isPaidOrOwner()) {
+            if (hasSession()) authStage = "paywall";
+            landing();
+            return;
+        }
+        authStage = "app";
         ensureTenglishTemplates();
         scaffold();
         brand();
@@ -273,11 +265,12 @@ public final class Main extends Ledger {
             actionAccent(alert, "Review suggestions", R.drawable.ic_check, this::reviewSuggestions);
         }
 
-        // Signature Spatial Hero Balance Card (squircle + rim light + tick-scale gauge + ring!)
+        // Living 3D Spatial Hero Balance Card (touch 3D tilt + floating orbital backdrop behind!)
         LinearLayout hero = col();
         pad(hero, 20, 20);
         hero.setBackground(heroGlassBg(28));
-        elevate(hero, 10f);
+        elevate(hero, 12f);
+        attachTilt3D(hero);
         float collectedRatio = originalSum > 0 ? (float) paidSum / (float) originalSum : 0f;
         float overdueRatio = originalSum > 0 ? (float) overdue / (float) originalSum : 0f;
 
@@ -308,12 +301,11 @@ public final class Main extends Ledger {
         body.addView(hero);
         gap(body, 14);
 
-        // Bento 2x2 Metrics
         pair("Due today", now, false, "Overdue", overdue, true);
         pair("Next 7 days", week, false, "Next 30 days", month, false);
         gap(body, 6);
 
-        // ONLY TWO primary quick actions requested on Main Page: Multi-send WhatsApp & Auto dialer!
+        // EXACTLY TWO main-page quick actions: Multi-send WhatsApp & Auto dialer
         LinearLayout dual = row();
         quickAction(dual, R.drawable.ic_message, "Multi-send", "WhatsApp batch", accent, () -> multiSendDialog("wa"));
         hgap(dual, 10);
@@ -335,30 +327,36 @@ public final class Main extends Ledger {
         if (upcoming.isEmpty()) {
             LinearLayout empty = card(body);
             copy(empty, "No upcoming repayments");
-            if (demo && loans.isEmpty()) action(empty, "Load sample loans", false, this::seed);
+            if (loans.isEmpty()) action(empty, "Load sample loans", false, this::seed);
         }
         for (int i = 0; i < Math.min(upcoming.size(), 8); i++) loanCard(body, upcoming.get(i));
     }
 
-    /** Multi-send WhatsApp ("all" or selected borrowers) & Auto dialer batch flow! */
+    /** Multi-send WhatsApp & Auto dialer respecting paused, consent, and voiceConsent flags. */
     void multiSendDialog(String mode) {
         boolean isWa = "wa".equals(mode);
         List<Store.Loan> eligible = new ArrayList<>();
+        int skippedConsent = 0;
         for (Store.Loan l : db.openLoans()) {
             String target = isWa ? (l.wa.isEmpty() ? l.phone : l.wa) : l.phone;
-            if (target.isEmpty() || db.blocked(target)) continue;
-            if (!isWa && db.voiceBlocked(target)) continue;
+            if (target.isEmpty() || l.paused || db.blocked(target)) continue;
+            if (isWa && !l.consent) { skippedConsent++; continue; }
+            if (!isWa && (!l.voiceConsent || db.voiceBlocked(target))) { skippedConsent++; continue; }
             eligible.add(l);
         }
         LinearLayout box = col();
         if (eligible.isEmpty()) {
-            copy(box, isWa ? "Phone/WhatsApp number unna open loans levu." : "Call cheyadaniki open loans levu.");
+            copy(box, isWa
+                ? "Consent on lo unna open WhatsApp loans levu."
+                : "Voice consent on lo unna open loans levu.");
+            if (skippedConsent > 0) meta(box, skippedConsent + " loan(s) paused or missing consent.");
             sheetDialog(isWa ? "Multi-send WhatsApp" : "Auto dialer", box).positive("Add loan", this::add, true).show();
             return;
         }
         meta(box, isWa
             ? "Andarini leda konthamandini select cheyandi. Telugu WhatsApp drafts oka taruvata okati open avuthayi."
             : "Borrowers ni select cheyandi. Telugu script audio preview tho Auto dialer sequence open avuthundi.");
+        if (skippedConsent > 0) meta(box, skippedConsent + " loan(s) skipped (paused / consent off).");
         gap(box, 8);
 
         List<CheckBox> boxes = new ArrayList<>();
@@ -391,6 +389,7 @@ public final class Main extends Ledger {
                 if (batchQueue.isEmpty()) { note("At least okkarini select cheyandi"); return; }
                 batchIndex = 0;
                 batchMode = mode;
+                batchActive = true;
                 ref[0].dismiss();
                 launchBatchItem(0);
             }, false).show();
@@ -398,25 +397,34 @@ public final class Main extends Ledger {
 
     void launchBatchItem(int index) {
         if (index >= batchQueue.size()) {
-            batchQueue.clear(); batchIndex = 0; batchMode = "";
+            batchQueue.clear(); batchIndex = 0; batchMode = ""; batchActive = false;
             note("All reminders finished!");
             render();
             return;
         }
         Store.Loan l = batchQueue.get(index);
         batchIndex = index + 1;
+        batchLaunchedAt = System.currentTimeMillis();
         if ("wa".equals(batchMode)) {
             String receiver = l.wa.isEmpty() ? l.phone : l.wa;
             String text = draftMessageFor(l, "WhatsApp", receiver);
             String id = UUID.randomUUID().toString();
-            db.reserve(id, l.id, today().toString(), "WhatsApp", receiver, 5);
-            if (!openMessageDraft("WhatsApp", receiver, text)) db.release(id);
-            else note("Opening " + (index + 1) + "/" + batchQueue.size() + ": " + l.name);
+            boolean reserved = db.reserve(id, l.id, today().toString(), "WhatsApp", receiver, lastDraftSlot());
+            if (!openMessageDraft("WhatsApp", receiver, text)) {
+                if (reserved) db.release(id);
+            } else {
+                note((reserved ? "Opening " : "Re-opening ") + (index + 1) + "/" + batchQueue.size() + ": " + l.name);
+            }
         } else {
             String script = VoiceReminder.script("te", voiceIncludeAmount(), l.name, money(l.left()));
             speakPreview(script);
             String id = UUID.randomUUID().toString();
-            db.reserve(id, l.id, today().toString(), "Voice", l.phone, 100);
+            boolean reserved = db.reserve(id, l.id, today().toString(), "Voice", l.phone, 100);
+            if (!reserved) {
+                note("Already dialed " + l.name + " today — skipping.");
+                uiHandler.postDelayed(() -> promptNextInBatch(), 300);
+                return;
+            }
             Intent dial = new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", l.phone, null));
             try {
                 startActivity(dial);
@@ -430,7 +438,7 @@ public final class Main extends Ledger {
 
     void promptNextInBatch() {
         if (batchIndex >= batchQueue.size()) {
-            batchQueue.clear(); batchIndex = 0; batchMode = "";
+            batchQueue.clear(); batchIndex = 0; batchMode = ""; batchActive = false;
             return;
         }
         Store.Loan next = batchQueue.get(batchIndex);
@@ -442,10 +450,11 @@ public final class Main extends Ledger {
         if (isWa) meta(box, "Telugu draft ready — WhatsApp lo Send tap chesi tirigi randi.");
         else meta(box, "Telugu script speak avuthundi & dialer open avuthundi.");
         int nextIdx = batchIndex;
-        sheetDialog(isWa ? "Next WhatsApp" : "Next call", box)
+        GlassSheet dlg = sheetDialog(isWa ? "Next WhatsApp" : "Next call", box)
             .negative("Stop batch")
-            .positive("Open next (" + (nextIdx + 1) + "/" + batchQueue.size() + ")", () -> launchBatchItem(nextIdx), true)
-            .show();
+            .positive("Open next (" + (nextIdx + 1) + "/" + batchQueue.size() + ")", () -> launchBatchItem(nextIdx), true);
+        dlg.dlg.setOnCancelListener(d -> { batchActive = false; batchQueue.clear(); batchIndex = 0; });
+        dlg.show();
     }
 
     void quickAction(LinearLayout parent, int iconRes, String titleText, String subText, int tint, Runnable onTap) {
@@ -491,7 +500,7 @@ public final class Main extends Ledger {
     }
 
     void seed() {
-        if (!demo || !db.loans().isEmpty()) return;
+        if (!db.loans().isEmpty()) return;
         String[] names = {"Anika Rao", "Kiran Joseph", "Meera Shah", "Nikhil Das"};
         String[] notes = {"Shared trip advance", "Furniture advance", "Event deposit", "Train tickets"};
         long[] values = {420000, 155000, 85000, 28000};
@@ -501,7 +510,7 @@ public final class Main extends Ledger {
             Store.Loan l = new Store.Loan();
             l.id = UUID.randomUUID().toString(); l.name = names[i]; l.note = notes[i];
             l.amount = values[i]; l.due = today().plusDays(offsets[i]).toString();
-            l.phone = "+1202555010" + i; l.wa = l.phone;
+            l.phone = "+91987654321" + i; l.wa = l.phone;
             l.consent = true; l.voiceConsent = voice[i];
             db.save(l, true);
         }
@@ -521,9 +530,10 @@ public final class Main extends Ledger {
         String[] filters = {"All", "Upcoming", "Due today", "Overdue", "Settled"};
         LinearLayout results = col();
         List<Store.Loan> all = db.loans();
-        Runnable[] fillHolder = new Runnable[1];
+        Runnable[] fillResults = new Runnable[1];
+        Runnable[] rebuildPills = new Runnable[1];
 
-        Runnable rebuildPills = () -> {
+        rebuildPills[0] = () -> {
             pillBar.removeAllViews();
             for (String fName : filters) {
                 boolean active = fName.equals(filter);
@@ -535,7 +545,7 @@ public final class Main extends Ledger {
                 attachSpringPress(p, false);
                 p.setSelected(active);
                 p.setFocusable(true);
-                p.setOnClickListener(v -> { filter = fName; fillHolder[0].run(); });
+                p.setOnClickListener(v -> { filter = fName; rebuildPills[0].run(); fillResults[0].run(); });
                 pillBar.addView(p);
                 hgap(pillBar, 8);
             }
@@ -546,8 +556,8 @@ public final class Main extends Ledger {
         gap(body, 14);
         body.addView(results);
 
-        fillHolder[0] = () -> {
-            rebuildPills.run();
+        // Fixed bug: typing in Search only refreshes results list — never rebuilds filter pills!
+        fillResults[0] = () -> {
             query = value(search);
             results.removeAllViews();
             int matches = 0;
@@ -565,53 +575,50 @@ public final class Main extends Ledger {
                 copy(empty, "No loans match this view");
             }
         };
-        watch(search, fillHolder[0]);
-        fillHolder[0].run();
-        body.setFocusableInTouchMode(true);
-        body.requestFocus();
+        watch(search, fillResults[0]);
+        rebuildPills[0].run();
+        fillResults[0].run();
     }
 
-    /** Streamlined Settings + rich Google Profile Card when signed in. */
+    /** Streamlined Settings + Google Profile + Owner Console & Promo Config. */
     void settings() {
         title(body, "Settings", 28);
         gap(body, 16);
 
-        // Google Account / Profile card (with full user details!)
-        if (!Config.URL.isEmpty()) {
+        if (!Config.URL.isEmpty() && !demo && !profile.optString("email").isEmpty()) {
             LinearLayout acct = card(body);
-            if (!demo && profile != null && !profile.optString("email").isEmpty()) {
-                LinearLayout top = row();
-                String displayName = profile.optString("name", profile.optString("email").split("@")[0]);
-                String initial = displayName.isEmpty() ? "U" : displayName.substring(0, 1).toUpperCase(Locale.ROOT);
-                FrameLayout avatar = new FrameLayout(this);
-                avatar.setBackground(accentGlowBg(24, false));
-                avatar.addView(label(initial, 20, 0xff091a14, true), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-                top.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
-                hgap(top, 12);
-                LinearLayout info = col();
-                info.addView(label(displayName, 16, ink, true));
-                meta(info, profile.optString("email"));
-                spread(top, info);
-                top.addView(tag(profile.optBoolean("owner") ? "Owner" : (profile.optBoolean("active") ? "Active" : "Free"),
-                    0xff091a14, profile.optBoolean("active") ? MINT : CORAL), new LinearLayout.LayoutParams(-2, -2));
-                acct.addView(top);
-                gap(acct, 8);
-                String end = profile.optString("end", "");
-                meta(acct, profile.optBoolean("owner") ? "Owner access · Membership review enabled"
-                    : (profile.optBoolean("active") && !end.isEmpty() ? "Valid until " + date(end) : "₹50 / 3 months subscription"));
-                action(acct, "Refresh profile", false, () -> api("/me", null, v -> { update(v); render(); }));
-                if (profile.optBoolean("owner")) {
-                    actionAccent(acct, "Review payment references", R.drawable.ic_shield, () -> api("/admin/pending", null, this::review));
-                } else if (profile.optBoolean("qr")) {
-                    actionAccent(acct, "Subscribe / renew (₹50)", R.drawable.ic_qr, this::paymentRequest);
-                }
-                action(acct, "Sign out", false, this::signOut);
-            } else {
-                sectionHeading(acct, "Google account");
-                meta(acct, "Sign in to view your profile, sync membership, and unlock owner controls.");
-                actionAccent(acct, "Sign in with Google", R.drawable.ic_shield, this::beginLogin);
-                if (!poll.isEmpty()) action(acct, "Finish sign-in", false, this::finishLogin);
+            LinearLayout top = row();
+            String displayName = profile.optString("name", profile.optString("email").split("@")[0]);
+            String initial = displayName.isEmpty() ? "U" : displayName.substring(0, 1).toUpperCase(Locale.ROOT);
+            FrameLayout avatar = new FrameLayout(this);
+            avatar.setBackground(accentGlowBg(24, false));
+            avatar.addView(label(initial, 20, 0xff091a14, true), new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            top.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            hgap(top, 12);
+            LinearLayout info = col();
+            info.addView(label(displayName, 16, ink, true));
+            meta(info, profile.optString("email"));
+            spread(top, info);
+            top.addView(tag(profile.optBoolean("owner") ? "Owner" : "Active",
+                0xff091a14, MINT), new LinearLayout.LayoutParams(-2, -2));
+            acct.addView(top);
+            gap(acct, 8);
+            String end = profile.optString("end", "");
+            meta(acct, profile.optBoolean("owner")
+                ? "Owner access · Admin console & promo config enabled"
+                : ("Valid until " + (end.isEmpty() ? "—" : date(end))));
+
+            if (profile.optBoolean("owner")) {
+                actionAccent(acct, "Owner Console (Web)", R.drawable.ic_shield, () -> {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Config.URL + "/admin"))); }
+                    catch (ActivityNotFoundException ex) { note("No browser available"); }
+                });
+                actionIcon(acct, "Approve payments & promos", R.drawable.ic_qr, false,
+                    () -> api("/admin/overview", null, this::ownerOverviewDialog));
             }
+            action(acct, "Replay welcome journey", false, () -> { journeyIndex = 0; authStage = "journey"; landing(); });
+            action(acct, "Refresh membership", false, () -> refreshMe(true, null));
+            action(acct, "Sign out", false, this::signOut);
         }
 
         // 1. Reminders (Telugu) & Voice clips
@@ -662,7 +669,7 @@ public final class Main extends Ledger {
         pRow.addView(diagBtn, plp1);
         pRow.addView(appsBtn, plp2);
         suggest.addView(pRow);
-        if (demo) action(suggest, "Simulate test alert", false, this::simulatePaymentDialog);
+        if (demo || profile.optBoolean("owner")) action(suggest, "Simulate test alert", false, this::simulatePaymentDialog);
 
         // 3. Repayment QR
         LinearLayout qrCard = card(body);
@@ -679,6 +686,142 @@ public final class Main extends Ledger {
         CheckBox theme = check(dataCard, "Dark aurora theme", dark);
         theme.setOnCheckedChangeListener((b, on) -> { dark = on; prefs.edit().putBoolean("dark", on).apply(); render(); });
         actionIcon(dataCard, "Export ledger JSON", R.drawable.ic_download, false, this::export);
+    }
+
+    /** In-app Owner Dashboard: pending payment approvals + quick promo code creation/toggle. */
+    void ownerOverviewDialog(JSONObject ov) {
+        LinearLayout box = col();
+        JSONObject k = ov.optJSONObject("kpis");
+        if (k != null) {
+            LinearLayout kr = row();
+            diagTile(kr, "Pending", k.optInt("pendingCount"), warning);
+            hgap(kr, 6);
+            diagTile(kr, "Active", k.optInt("activeMembers"), accent);
+            hgap(kr, 6);
+            diagTile(kr, "Rev ₹", k.optInt("approvedRevenueInr"), ink);
+            box.addView(kr);
+            gap(box, 12);
+        }
+
+        GlassSheet[] dlgRef = new GlassSheet[1];
+        box.addView(label("Pending approvals", 13, accent, true));
+        gap(box, 6);
+        JSONArray requests = ov.optJSONArray("pending");
+        if (requests == null || requests.length() == 0) {
+            meta(box, "No pending UPI references.");
+        } else {
+            for (int i = 0; i < requests.length(); i++) {
+                JSONObject item = requests.optJSONObject(i);
+                if (item == null) continue;
+                LinearLayout c = col();
+                pad(c, 12, 10);
+                c.setBackground(outline(surfaceAlt, edge, 12));
+                LinearLayout hdr = row();
+                spread(hdr, label(item.optString("name", "Member"), 14, ink, true));
+                hdr.addView(monoLabel("₹" + item.opt("payableInr"), 15, accent, true), new LinearLayout.LayoutParams(-2, -2));
+                c.addView(hdr);
+                meta(c, item.optString("email") + " · UTR " + item.optString("ref"));
+                if (!item.optString("promoCode").isEmpty()) {
+                    meta(c, "Promo: " + item.optString("promoCode") + " (-₹" + item.opt("discountInr") + ")");
+                }
+                LinearLayout br = row();
+                gap(c, 6);
+                TextView ap = button("Approve", true, () -> confirmReview(dlgRef[0], item, "Approved"));
+                TextView rj = button("Reject", false, () -> confirmReview(dlgRef[0], item, "Rejected"));
+                LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, -2, 1f); b1.setMargins(0, 0, dp(4), 0);
+                LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, -2, 1f); b2.setMargins(dp(4), 0, 0, 0);
+                br.addView(ap, b1); br.addView(rj, b2);
+                c.addView(br);
+                box.addView(c);
+                gap(box, 8);
+            }
+        }
+
+        gap(box, 12);
+        box.addView(label("Promo codes", 13, accent, true));
+        gap(box, 6);
+        JSONArray promos = ov.optJSONArray("promos");
+        if (promos == null || promos.length() == 0) meta(box, "No promo codes configured.");
+        for (int i = 0; promos != null && i < promos.length(); i++) {
+            JSONObject pr = promos.optJSONObject(i);
+            if (pr == null) continue;
+            LinearLayout r = row();
+            pad(r, 12, 8);
+            r.setBackground(outline(surfaceAlt, edge, 12));
+            String offer = "percent".equals(pr.optString("discountType")) ? pr.optInt("value") + "% off"
+                : "flat".equals(pr.optString("discountType")) ? "₹" + pr.optInt("value") + " off"
+                : pr.optInt("value") + " free days";
+            LinearLayout left = col();
+            left.addView(label(pr.optString("code") + " · " + offer, 13, ink, true));
+            meta(left, pr.optInt("usedCount") + "/" + (pr.optInt("maxUses") == 0 ? "∞" : pr.optInt("maxUses")) + " used");
+            spread(r, left);
+            boolean on = pr.optBoolean("active");
+            r.addView(tag(on ? "Active" : "Paused", on ? accent : muted, bg), new LinearLayout.LayoutParams(-2, -2));
+            r.setOnClickListener(v -> {
+                JSONObject p = object("code", pr.optString("code"));
+                try { p.put("active", !on); } catch (JSONException ignored) {}
+                api("/admin/promos/toggle", p, res -> { dlgRef[0].dismiss(); api("/admin/overview", null, this::ownerOverviewDialog); });
+            });
+            box.addView(r);
+            gap(box, 6);
+        }
+        actionAccent(box, "Add promo code", R.drawable.ic_plus, () -> addPromoDialog(dlgRef[0]));
+        dlgRef[0] = sheetDialog("Owner dashboard", box).negative("Close").show();
+    }
+
+    void addPromoDialog(GlassSheet parent) {
+        LinearLayout box = col();
+        EditText code = field(box, "Code (e.g. WELCOME20)", "", android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        String[] types = {"percent", "flat", "free_days"};
+        String[] labels = {"Percent off (%)", "Flat INR off (₹)", "Free access (days)"};
+        Spinner sp = themedSpinner(labels);
+        gap(box, 10);
+        box.addView(label("Discount type", 12, secondary, true));
+        box.addView(sp);
+        EditText val = field(box, "Value", "20", android.text.InputType.TYPE_CLASS_NUMBER);
+        EditText maxUses = field(box, "Max uses (0 = unlimited)", "50", android.text.InputType.TYPE_CLASS_NUMBER);
+        EditText noteField = field(box, "Note (optional)", "Launch offer", TEXT);
+        GlassSheet[] ref = new GlassSheet[1];
+        ref[0] = sheetDialog("New promo code", box)
+            .negative("Cancel")
+            .positive("Save", () -> {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("code", value(code).toUpperCase(Locale.ROOT));
+                    body.put("discountType", types[sp.getSelectedItemPosition()]);
+                    body.put("value", Integer.parseInt(value(val)));
+                    body.put("maxUses", Integer.parseInt(value(maxUses).isEmpty() ? "0" : value(maxUses)));
+                    body.put("note", value(noteField));
+                    body.put("active", true);
+                    api("/admin/promos/save", body, r -> {
+                        ref[0].dismiss();
+                        if (parent != null) parent.dismiss();
+                        note("Promo saved");
+                        api("/admin/overview", null, this::ownerOverviewDialog);
+                    });
+                } catch (Exception ex) { note("Enter valid promo values"); }
+            }, false).show();
+    }
+
+    private Spinner themedSpinner(String[] labels) {
+        Spinner picker = new Spinner(this);
+        ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, labels) {
+            @Override public View getView(int i, View v, ViewGroup p) {
+                TextView tv = label(getItem(i), 13, ink, true);
+                pad(tv, 10, 10);
+                return tv;
+            }
+            @Override public View getDropDownView(int i, View v, ViewGroup p) {
+                TextView tv = label(getItem(i), 14, ink, false);
+                tv.setBackgroundColor(dark ? 0xff161f29 : 0xfff8f6f0);
+                pad(tv, 14, 12);
+                return tv;
+            }
+        };
+        picker.setAdapter(ad);
+        picker.setMinimumHeight(dp(48));
+        picker.setBackground(outline(surfaceAlt, edge, 12));
+        return picker;
     }
 
     // ---- Notification Diagnostics ----
@@ -776,7 +919,7 @@ public final class Main extends Ledger {
     }
 
     void simulatePaymentDialog() {
-        if (!demo) return;
+        if (!demo && !profile.optBoolean("owner")) return;
         LinearLayout box = col();
         long now = System.currentTimeMillis();
         action(box, "PhonePe: ₹500 from Kiran Joseph", true, () -> ingestSimulated("com.phonepe.app", "Money Received", "You received ₹500 from Kiran Joseph. UTR 412345678901", now));
@@ -836,13 +979,9 @@ public final class Main extends Ledger {
                         labels[i] = l.name + " · " + money(l.left()) + " due " + date(l.due);
                         if (l.id.equals(s.matchedLoanId)) defaultIdx = i;
                     }
-                    Spinner picker = new Spinner(this);
-                    ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, labels) {
-                        @Override public View getView(int i, View v, android.view.ViewGroup p) { return label(getItem(i), 13, ink, true); }
-                    };
-                    picker.setAdapter(ad);
+                    Spinner picker = themedSpinner(labels);
                     picker.setSelection(defaultIdx);
-                    picker.setMinimumHeight(dp(48));
+                    gap(c, 6);
                     c.addView(picker);
                     actionAccent(c, "Confirm & apply payment", R.drawable.ic_check, () -> confirmSuggestionDialog(dlg, s, open.get(picker.getSelectedItemPosition())));
                 }
@@ -858,7 +997,7 @@ public final class Main extends Ledger {
     }
 
     void confirmSuggestionDialog(GlassSheet parent, Store.Suggestion s, Store.Loan l) {
-        if (s.amountPaise > l.left()) { note("Amount remaining balance kante ekkuva undi"); return; }
+        if (s.amountPaise > l.left()) { note("Amount (" + money(s.amountPaise) + ") exceeds remaining " + money(l.left())); return; }
         long remaining = l.left() - s.amountPaise;
         LinearLayout box = col();
         box.addView(label(l.name + " nundi " + money(s.amountPaise) + " vachinda?", 15, ink, true));
@@ -910,50 +1049,27 @@ public final class Main extends Ledger {
         repaymentQrDialog(sample);
     }
 
-    void paymentRequest() {
-        LinearLayout content = col();
-        meta(content, "₹50 pay chesi transaction reference enter cheyandi (UPI: " + profile.optString("ownerUpiId", "9398469928@ibl") + ")");
-        LinearLayout qr = col(); content.addView(qr);
-        EditText refInput = field(content, "UPI transaction reference", "", TEXT);
-        GlassSheet[] dlg = new GlassSheet[1];
-        dlg[0] = sheetDialog("Subscribe / renew (₹50)", content)
-            .negative("Close")
-            .positive("Submit", () -> api("/submit", object("ref", value(refInput)), result -> {
-                update(result); dlg[0].dismiss(); render();
-            }), false).show();
-        showQr(qr);
-    }
-
-    void review(JSONObject data) {
-        LinearLayout box = col();
-        JSONArray requests = data.optJSONArray("requests");
-        GlassSheet pending = sheetDialog("Payment review", box).negative("Close");
-        if (requests == null || requests.length() == 0) copy(box, "No pending references");
-        for (int i = 0; requests != null && i < requests.length(); i++) {
-            JSONObject item = requests.optJSONObject(i);
-            if (item == null) continue;
-            gap(box, 8);
-            LinearLayout c = col();
-            pad(c, 12, 12);
-            c.setBackground(outline(surfaceAlt, edge, 12));
-            c.addView(label(item.optString("ref"), 14, ink, true));
-            meta(c, item.optString("email"));
-            action(c, "Approve", true, () -> confirmReview(pending, item, "Approved"));
-            action(c, "Reject", false, () -> confirmReview(pending, item, "Rejected"));
-            box.addView(c);
-        }
-        pending.show();
-    }
-
     void confirmReview(GlassSheet list, JSONObject entry, String decision) {
         LinearLayout cb = col();
-        copy(cb, entry.optString("ref"));
-        sheetDialog(decision.equals("Approved") ? "Confirm ₹50 received" : "Reject reference?", cb)
+        copy(cb, entry.optString("ref") + " · ₹" + entry.opt("payableInr"));
+        EditText reasonInput = "Rejected".equals(decision) ? field(cb, "Reason (optional)", "Reference not found", TEXT) : null;
+        sheetDialog(decision.equals("Approved") ? "Confirm payment received" : "Reject reference?", cb)
             .negative("Cancel")
             .positive("Confirm", () -> {
                 JSONObject data = object("id", entry.optString("id"));
-                try { data.put("decision", decision); } catch (JSONException e) { throw new IllegalStateException(e); }
-                api("/admin/review", data, v -> { list.dismiss(); api("/admin/pending", null, this::review); });
+                try {
+                    data.put("decision", decision);
+                    if (reasonInput != null) data.put("reason", value(reasonInput));
+                } catch (JSONException e) { throw new IllegalStateException(e); }
+                api("/admin/review", data, v -> {
+                    if (list != null) list.dismiss();
+                    api("/admin/overview", null, this::ownerOverviewDialog);
+                });
             }, true).show();
+    }
+
+    @Override public void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 }
