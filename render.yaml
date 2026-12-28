@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: duewell-api
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: BIND_HOST
+        value: "0.0.0.0"
+      # NOTE: Render 'free' plan uses ephemeral local storage (resets on restart/deploy).
+      # Upgrade to starter + persistent disk mounted at /data for durable SQLite,
+      # OR migrate membership tables to Postgres before real paid subscribers rely on it.
+      - key: DUEWELL_DB
+        value: /data/duewell.sqlite3
+      - key: VOICE_MODE
+        value: disabled
+      # Supply privately in Render Dashboard (never commit secrets):
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: OWNER_GOOGLE_SUB
+        sync: false
+      - key: OWNER_QR_FILE
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false

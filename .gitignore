@@ -1,0 +1,11 @@
+build/
+*.jks
+*.keystore
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.lock
+.env
+__pycache__/
+*.pyc
+*.png
