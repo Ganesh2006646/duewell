@@ -126,7 +126,7 @@ def render_public_home(plan_label, price_inr, plan_months):
 
 
 def render_admin_dashboard(owner_name, owner_email, csrf_token):
-    json_csrf = json.dumps(str(csrf_token or ""))
+    json_csrf = json.dumps(str(csrf_token or "")).replace("<", "\\u003c")
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Duewell Owner Dashboard</title><style>{COMMON_CSS}</style></head>
@@ -280,7 +280,10 @@ document.querySelectorAll('.tab').forEach(btn=>btn.addEventListener('click',()=>
 }}));
 document.getElementById('pType').addEventListener('change',e=>{{
   const lbl=document.getElementById('pValLbl');
-  lbl.textContent=e.target.value==='percent'?'Value (%)':e.target.value==='flat'?'Discount (₹)':'Free days';
+  const inp=document.getElementById('pVal');
+  if(e.target.value==='percent'){{lbl.textContent='Value (%)';inp.max='100';}}
+  else if(e.target.value==='flat'){{lbl.textContent='Discount (₹)';inp.max='50000';}}
+  else{{lbl.textContent='Free days';inp.max='365';}}
 }});
 document.querySelectorAll('[data-preset]').forEach(btn=>btn.addEventListener('click',()=>{{
   const[code,type,val,max,note]=btn.dataset.preset.split(',');

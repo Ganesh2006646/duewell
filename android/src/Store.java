@@ -481,7 +481,11 @@ final class Store extends SQLiteOpenHelper {
             db.delete("payment", "loan=?", new String[]{id});
             db.delete("handoff", "loan=?", new String[]{id});
             db.delete("voice_log", "loan_id=?", new String[]{id});
-            db.delete("payment_suggestion", "matched_loan_id=?", new String[]{id});
+            ContentValues unlink = new ContentValues();
+            unlink.put("matched_loan_id", "");
+            unlink.put("confidence", "LOW");
+            unlink.put("ambiguous", 0);
+            db.update("payment_suggestion", unlink, "matched_loan_id=? AND status='Pending'", new String[]{id});
             db.delete("loan", "id=?", new String[]{id});
             db.setTransactionSuccessful();
         } finally {

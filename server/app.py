@@ -375,9 +375,10 @@ def eval_promo(con, raw_code, sub, base_paise, plan_months):
     val = int(row["value"])
     grant_days = 0
     if dtype == "percent":
-        discount_paise = min(base_paise, round(base_paise * min(100, val) / 100.0))
+        pct = max(0, min(100, val))
+        discount_paise = min(base_paise, (base_paise * pct + 50) // 100)
         payable_paise = max(0, base_paise - discount_paise)
-        summary = f"{val}% off applied"
+        summary = f"{pct}% off applied"
     elif dtype == "flat":
         discount_paise = min(base_paise, max(0, val * 100))
         payable_paise = max(0, base_paise - discount_paise)
@@ -814,18 +815,24 @@ class Handler(BaseHTTPRequestHandler):
                     applied_code = ev["code"]
                 sub_id = secrets.token_hex(16)
                 now_iso = datetime.now(timezone.utc).isoformat()
+                inserted = False
                 try:
                     con.execute("""INSERT INTO subscription(id,sub,ref,status,created,amount_paise,discount_paise,payable_paise,promo_code,plan_months)
                                    VALUES (?,?,?,'Pending',?,?,?,?,?,?)""",
                                 (sub_id, sub, reference, now_iso, base_paise, discount_paise, payable_paise, applied_code, cfg["planMonths"]))
-                    if applied_code:
-                        con.execute("UPDATE promo_code SET used_count=used_count+1 WHERE code=?", (applied_code,))
-                        con.execute("INSERT INTO promo_redemption(id,code,sub,subscription_id,discount_paise,created) VALUES (?,?,?,?,?,?)",
-                                    (secrets.token_hex(16), applied_code, sub, sub_id, discount_paise, now_iso))
+                    inserted = True
                 except sqlite3.IntegrityError:
                     prior = con.execute("SELECT id,sub FROM subscription WHERE ref=?", (reference,)).fetchone()
                     if not prior or prior["sub"] != sub:
                         raise APIError(409, "Reference is already used or you already have a pending request.")
+                if inserted and applied_code:
+                    updated_promo = con.execute(
+                        "UPDATE promo_code SET used_count=used_count+1 WHERE code=? AND (max_uses=0 OR used_count<max_uses)",
+                        (applied_code,)).rowcount
+                    if updated_promo != 1:
+                        raise APIError(409, "Promo code usage limit reached.")
+                    con.execute("INSERT INTO promo_redemption(id,code,sub,subscription_id,discount_paise,created) VALUES (?,?,?,?,?,?)",
+                                (secrets.token_hex(16), applied_code, sub, sub_id, discount_paise, now_iso))
                 result = account_info(con, sub)
             elif path.startswith("/voice/"):
                 result = self.voice_route(con, sub, path, data)

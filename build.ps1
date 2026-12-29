@@ -4,8 +4,8 @@ param(
     [string]$KeyAlias = "duewell-demo",
     [string]$StorePass = "duewell-demo-pass",
     [string]$KeyPass = "",
-    [int]$VersionCode = 6,
-    [string]$VersionName = "0.6.0"
+    [int]$VersionCode = 7,
+    [string]$VersionName = "0.7.0"
 )
 $ErrorActionPreference = "Stop"
 
@@ -94,10 +94,12 @@ if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
 & "$Tools\apksigner.bat" sign --ks $Keystore --ks-key-alias $KeyAlias `
     --ks-pass "pass:$StorePass" --key-pass "pass:$KeyPass" `
+    --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true `
+    --min-sdk-version 26 `
     --out "$Out\Duewell.apk" "$Out\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
 
-& "$Tools\apksigner.bat" verify --verbose "$Out\Duewell.apk"
+& "$Tools\apksigner.bat" verify --verbose --print-certs "$Out\Duewell.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
 
 $hash = (Get-FileHash "$Out\Duewell.apk" -Algorithm SHA256).Hash.ToLowerInvariant()

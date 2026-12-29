@@ -69,7 +69,7 @@ final class OnboardingViews {
         topBrand(act, "Pro");
         act.gap(act.body, 18);
 
-        FrameLayout art = act.imageCard(R.drawable.art_welcome_hero, 212, 26);
+        FrameLayout art = act.imageCard(R.drawable.art_welcome_hero, 188, 26);
         act.attachTilt3D(art);
         act.startFloat3D(art, 4.5f, 2.2f, 4400);
         act.body.addView(art);
@@ -316,7 +316,7 @@ final class OnboardingViews {
         LinearLayout promoBox = act.card(act.body);
         act.sectionHeading(promoBox, "Have a promo code?");
         EditText codeInput = act.field(promoBox, "Promo code", appliedCode,
-            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         LinearLayout promoBtns = act.row();
         TextView applyBtn = act.button("Apply code", true, () -> {
             String entered = act.value(codeInput).toUpperCase(java.util.Locale.ROOT);
@@ -394,7 +394,8 @@ final class OnboardingViews {
 
         act.gap(payCard, 8);
         act.divider(payCard);
-        EditText refInput = act.field(payCard, "UPI transaction reference (UTR, 6–32 chars)", "", Ledger.TEXT);
+        EditText refInput = act.field(payCard, "UPI transaction reference (UTR, 6–32 chars)", "",
+            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         act.actionAccent(payCard, "Submit payment for approval", R.drawable.ic_check, () -> {
             String ref = act.value(refInput);
             if (ref.length() < 6) { refInput.setError("Enter valid 6–32 char UTR"); return; }

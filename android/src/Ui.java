@@ -131,6 +131,8 @@ abstract class Ui extends Activity {
         final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF rect = new RectF();
+        final Path clipPath = new Path();
+        private int lastW = -1, lastH = -1, lastLeft = Integer.MIN_VALUE, lastTop = Integer.MIN_VALUE;
 
         SpatialGlassDrawable(float radiusDp, int fillTop, int fillBot, int strokeTop, int strokeBot, int innerGlow, boolean hasBevel) {
             this.radius = dp(radiusDp);
@@ -144,27 +146,34 @@ abstract class Ui extends Activity {
             rimPaint.setStrokeWidth(Math.max(1.2f, dp(1)));
         }
 
-        @Override public void draw(Canvas canvas) {
-            Rect b = getBounds();
-            if (b.isEmpty()) return;
+        private void rebuildGeometry(Rect b) {
             float strokeHalf = rimPaint.getStrokeWidth() / 2f;
             rect.set(b.left + strokeHalf, b.top + strokeHalf, b.right - strokeHalf, b.bottom - strokeHalf);
-
             fillPaint.setShader(new LinearGradient(0, b.top, 0, b.bottom, fillTop, fillBot, Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(rect, radius, radius, fillPaint);
-
-            // Subsurface scattering soft inner glow for active/primary buttons
             if (innerGlow != 0) {
                 glowPaint.setShader(new RadialGradient(rect.centerX(), rect.top + rect.height() * 0.25f,
                     Math.max(1f, rect.width() * 0.65f), innerGlow, innerGlow & 0x00ffffff, Shader.TileMode.CLAMP));
+            }
+            clipPath.reset();
+            clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
+            rimPaint.setShader(new LinearGradient(0, b.top, 0, b.bottom, strokeTop, strokeBot, Shader.TileMode.CLAMP));
+            lastW = b.width(); lastH = b.height(); lastLeft = b.left; lastTop = b.top;
+        }
+
+        @Override public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            if (b.width() != lastW || b.height() != lastH || b.left != lastLeft || b.top != lastTop) {
+                rebuildGeometry(b);
+            }
+            canvas.drawRoundRect(rect, radius, radius, fillPaint);
+
+            if (innerGlow != 0) {
                 canvas.drawRoundRect(rect, radius, radius, glowPaint);
             }
 
-            // Glossy diagonal specular highlight sheen across top edge
-            Path clip = new Path();
-            clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
             canvas.save();
-            canvas.clipPath(clip);
+            canvas.clipPath(clipPath);
             float sheenH = Math.min(rect.height() * 0.52f, dp(hasBevel ? 26 : 54));
             sheenPaint.setShader(new LinearGradient(0, rect.top, 0, rect.top + sheenH,
                 dark ? 0x22ffffff : 0x55ffffff, 0x00ffffff, Shader.TileMode.CLAMP));
@@ -176,9 +185,12 @@ abstract class Ui extends Activity {
             }
             canvas.restore();
 
-            // Crisp 1px top-to-bottom rim lighting stroke
-            rimPaint.setShader(new LinearGradient(0, b.top, 0, b.bottom, strokeTop, strokeBot, Shader.TileMode.CLAMP));
             canvas.drawRoundRect(rect, radius, radius, rimPaint);
+        }
+
+        @Override public void getOutline(Outline outline) {
+            Rect b = getBounds();
+            if (!b.isEmpty()) outline.setRoundRect(b, radius);
         }
 
         @Override public void setAlpha(int alpha) {}
@@ -284,13 +296,8 @@ abstract class Ui extends Activity {
     FrameLayout imageCard(int resId, int heightDp, float radiusDp) {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackground(heroGlassBg(radiusDp));
-        frame.setClipToOutline(true);
-        frame.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(radiusDp));
-            }
-        });
         elevate(frame, 10f);
+        frame.setClipToOutline(true);
         ImageView iv = new ImageView(this);
         iv.setImageResource(resId);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);

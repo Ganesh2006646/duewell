@@ -199,6 +199,16 @@ class API(unittest.TestCase):
         self.assertTrue(self.request("/me", "raja")[1]["active"])
         self.assertEqual(200, self.request("/admin/member/grant", "owner", {"sub": "raja", "revoke": True})[0])
         self.assertFalse(self.request("/me", "raja")[1]["active"])
+        # Exact integer percent rounding check (33% of INR 99 = 3267 paise -> INR 32.67 off -> INR 66.33 payable)
+        self.assertEqual(200, self.request("/admin/promos/save", "owner", {
+            "code": "ODD33", "discountType": "percent", "value": 33, "maxUses": 2
+        })[0])
+        st_o, ev_o = self.request("/promo/validate", "raja", {"code": "ODD33"})
+        self.assertEqual(200, st_o)
+        self.assertEqual(3267, ev_o["discountPaise"])
+        self.assertEqual(6633, ev_o["payablePaise"])
+        # Verify HTML max attr updates dynamically for flat discounts > 365
+        self.assertIn(b"inp.max='50000'", html_ok)
 
     def test_google_flow_mocked_and_logout(self):
         status, start = self.request("/auth/start", body={})

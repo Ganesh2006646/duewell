@@ -125,16 +125,31 @@ final class QrShare {
         payeePaint.setTextSize(28);
         payeePaint.setTextAlign(Paint.Align.CENTER);
         payeePaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        canvas.drawText(payeeName + "  ·  " + vpa, width / 2f, infoY + 14, payeePaint);
+        String payeeLine = fitText(payeeName + "  ·  " + vpa, payeePaint, chip.width() - 40f);
+        canvas.drawText(payeeLine, width / 2f, infoY + 14, payeePaint);
 
         // Footer metadata
         Paint foot = new Paint(Paint.ANTI_ALIAS_FLAG);
         foot.setColor(0xff9bb0c2);
         foot.setTextSize(22);
         foot.setTextAlign(Paint.Align.CENTER);
-        canvas.drawText("As of " + dateLabel + "  ·  " + note, width / 2f, infoY + 86, foot);
+        String metaLine = fitText("As of " + dateLabel + "  ·  " + note, foot, width - 96f);
+        canvas.drawText(metaLine, width / 2f, infoY + 86, foot);
         canvas.drawText("UPI app lo payee & amount verify chesi pay cheyandi", width / 2f, infoY + 120, foot);
         return bmp;
+    }
+
+    private static String fitText(String text, Paint paint, float maxWidth) {
+        if (paint.measureText(text) <= maxWidth) return text;
+        float size = paint.getTextSize();
+        while (size > 17f && paint.measureText(text) > maxWidth) {
+            size -= 1.5f;
+            paint.setTextSize(size);
+        }
+        if (paint.measureText(text) <= maxWidth) return text;
+        int end = text.length();
+        while (end > 4 && paint.measureText(text.substring(0, end) + "…") > maxWidth) end--;
+        return text.substring(0, end) + "…";
     }
 
     static Uri writeCachePng(Context ctx, Bitmap bmp) throws IOException {

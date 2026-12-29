@@ -21,6 +21,7 @@ public final class Main extends Ledger {
     String query = "", filter = "All";
     boolean receiverRegistered;
     boolean splashShown;
+    boolean splashRunning;
     JSONObject appliedPromo;
     final Handler uiHandler = new Handler(Looper.getMainLooper());
     final List<Store.Loan> batchQueue = new ArrayList<>();
@@ -44,7 +45,9 @@ public final class Main extends Ledger {
             journeyIndex = state.getInt("journeyIndex", 0);
         }
         if (!splashShown && !reducedMotion()) {
+            splashRunning = true;
             showAnimatedSplash(() -> {
+                splashRunning = false;
                 splashShown = true;
                 restore();
                 handleDeepLink(getIntent());
@@ -132,8 +135,8 @@ public final class Main extends Ledger {
             else registerReceiver(suggestionReceiver, f);
             receiverRegistered = true;
         }
-        // Silently finish OAuth when returning from browser (no annoying toast if user backed out!)
-        if (!Config.URL.isEmpty() && !poll.isEmpty() && bearer.isEmpty()) {
+        // Silently finish OAuth when returning from browser (wait until splash completes so we never double-render)
+        if (splashShown && !splashRunning && !Config.URL.isEmpty() && !poll.isEmpty() && bearer.isEmpty()) {
             finishLogin(true);
         }
         // Silently re-check membership approval if sitting on Paywall!
@@ -379,6 +382,23 @@ public final class Main extends Ledger {
         }
 
         GlassSheet[] ref = new GlassSheet[1];
+        boolean gwReady = GatewayClient.isConfigured(this, prefs, prefKey(""));
+        if (isWa && gwReady) {
+            actionIcon(box, "Send via self-hosted gateway", R.drawable.ic_activity, false, () -> {
+                List<Store.Loan> chosen = new ArrayList<>();
+                for (int i = 0; i < boxes.size(); i++) if (boxes.get(i).isChecked()) chosen.add(eligible.get(i));
+                if (chosen.isEmpty()) { note("At least okkarini select cheyandi"); return; }
+                ref[0].dismiss();
+                confirmGatewayBatch(chosen, "WhatsApp");
+            });
+            actionIcon(box, "Send SMS via gateway", R.drawable.ic_sms, false, () -> {
+                List<Store.Loan> chosen = new ArrayList<>();
+                for (int i = 0; i < boxes.size(); i++) if (boxes.get(i).isChecked()) chosen.add(eligible.get(i));
+                if (chosen.isEmpty()) { note("At least okkarini select cheyandi"); return; }
+                ref[0].dismiss();
+                confirmGatewayBatch(chosen, "SMS");
+            });
+        }
         ref[0] = sheetDialog(isWa ? "Multi-send WhatsApp" : "Auto dialer", box)
             .negative("Cancel")
             .positive(isWa ? "Start WhatsApp batch" : "Start auto dialer", () -> {
@@ -450,10 +470,21 @@ public final class Main extends Ledger {
         if (isWa) meta(box, "Telugu draft ready — WhatsApp lo Send tap chesi tirigi randi.");
         else meta(box, "Telugu script speak avuthundi & dialer open avuthundi.");
         int nextIdx = batchIndex;
+        boolean[] advancing = {false};
         GlassSheet dlg = sheetDialog(isWa ? "Next WhatsApp" : "Next call", box)
             .negative("Stop batch")
-            .positive("Open next (" + (nextIdx + 1) + "/" + batchQueue.size() + ")", () -> launchBatchItem(nextIdx), true);
-        dlg.dlg.setOnCancelListener(d -> { batchActive = false; batchQueue.clear(); batchIndex = 0; });
+            .positive("Open next (" + (nextIdx + 1) + "/" + batchQueue.size() + ")", () -> {
+                advancing[0] = true;
+                launchBatchItem(nextIdx);
+            }, true);
+        dlg.dlg.setOnDismissListener(d -> {
+            if (!advancing[0]) {
+                batchActive = false;
+                batchQueue.clear();
+                batchIndex = 0;
+                batchMode = "";
+            }
+        });
         dlg.show();
     }
 
@@ -646,6 +677,8 @@ public final class Main extends Ledger {
         includeAmt.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean(prefKey("voice_include_amount"), on).apply());
         action(reminders, "Edit 15 Telugu templates", false, this::templates);
         actionIcon(reminders, "Voice clips (" + VoiceClips.savedCount(this) + "/4 saved)", R.drawable.ic_activity, false, this::voiceClipsDialog);
+        boolean gwOn = GatewayClient.isConfigured(this, prefs, prefKey(""));
+        actionIcon(reminders, "Self-hosted gateway (" + (gwOn ? "On" : "Off") + ")", R.drawable.ic_message, false, this::configureGatewayDialog);
 
         // 2. Payment detection
         LinearLayout suggest = card(body);
@@ -699,6 +732,8 @@ public final class Main extends Ledger {
             diagTile(kr, "Active", k.optInt("activeMembers"), accent);
             hgap(kr, 6);
             diagTile(kr, "Rev ₹", k.optInt("approvedRevenueInr"), ink);
+            hgap(kr, 6);
+            diagTile(kr, "Promos", k.optInt("promoRedemptions"), secondary);
             box.addView(kr);
             gap(box, 12);
         }
@@ -745,25 +780,43 @@ public final class Main extends Ledger {
         for (int i = 0; promos != null && i < promos.length(); i++) {
             JSONObject pr = promos.optJSONObject(i);
             if (pr == null) continue;
+            LinearLayout cardBox = col();
+            pad(cardBox, 12, 10);
+            cardBox.setBackground(outline(surfaceAlt, edge, 12));
             LinearLayout r = row();
-            pad(r, 12, 8);
-            r.setBackground(outline(surfaceAlt, edge, 12));
             String offer = "percent".equals(pr.optString("discountType")) ? pr.optInt("value") + "% off"
                 : "flat".equals(pr.optString("discountType")) ? "₹" + pr.optInt("value") + " off"
                 : pr.optInt("value") + " free days";
+            String pCode = pr.optString("code");
             LinearLayout left = col();
-            left.addView(label(pr.optString("code") + " · " + offer, 13, ink, true));
+            left.addView(label(pCode + " · " + offer, 13, ink, true));
             meta(left, pr.optInt("usedCount") + "/" + (pr.optInt("maxUses") == 0 ? "∞" : pr.optInt("maxUses")) + " used");
             spread(r, left);
             boolean on = pr.optBoolean("active");
             r.addView(tag(on ? "Active" : "Paused", on ? accent : muted, bg), new LinearLayout.LayoutParams(-2, -2));
-            r.setOnClickListener(v -> {
-                JSONObject p = object("code", pr.optString("code"));
+            cardBox.addView(r);
+            gap(cardBox, 8);
+            LinearLayout btns = row();
+            TextView toggleBtn = button(on ? "Pause" : "Enable", false, () -> {
+                JSONObject p = object("code", pCode);
                 try { p.put("active", !on); } catch (JSONException ignored) {}
                 api("/admin/promos/toggle", p, res -> { dlgRef[0].dismiss(); api("/admin/overview", null, this::ownerOverviewDialog); });
             });
-            box.addView(r);
-            gap(box, 6);
+            TextView delBtn = button("Delete", false, () -> {
+                LinearLayout cb = col();
+                copy(cb, "Remove or archive promo code " + pCode + "?");
+                sheetDialog("Delete promo?", cb).negative("Cancel").positive("Remove", () ->
+                    api("/admin/promos/delete", object("code", pCode), res -> {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        api("/admin/overview", null, this::ownerOverviewDialog);
+                    }), true).show();
+            });
+            LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, -2, 1f); p1.setMargins(0, 0, dp(4), 0);
+            LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, -2, 1f); p2.setMargins(dp(4), 0, 0, 0);
+            btns.addView(toggleBtn, p1); btns.addView(delBtn, p2);
+            cardBox.addView(btns);
+            box.addView(cardBox);
+            gap(box, 8);
         }
         actionAccent(box, "Add promo code", R.drawable.ic_plus, () -> addPromoDialog(dlgRef[0]));
         dlgRef[0] = sheetDialog("Owner dashboard", box).negative("Close").show();
@@ -771,26 +824,45 @@ public final class Main extends Ledger {
 
     void addPromoDialog(GlassSheet parent) {
         LinearLayout box = col();
-        EditText code = field(box, "Code (e.g. WELCOME20)", "", android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        EditText code = field(box, "Code (e.g. WELCOME20)", "",
+            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         String[] types = {"percent", "flat", "free_days"};
         String[] labels = {"Percent off (%)", "Flat INR off (₹)", "Free access (days)"};
         Spinner sp = themedSpinner(labels);
         gap(box, 10);
         box.addView(label("Discount type", 12, secondary, true));
         box.addView(sp);
-        EditText val = field(box, "Value", "20", android.text.InputType.TYPE_CLASS_NUMBER);
+        EditText val = field(box, "Value (%)", "20", android.text.InputType.TYPE_CLASS_NUMBER);
+        TextView valHint = label("Enter 1–100%", 11, muted, false);
+        box.addView(valHint);
+        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                valHint.setText(pos == 0 ? "Enter 1–100%" : (pos == 1 ? "Enter ₹1–₹50,000 off" : "Enter 1–365 free days"));
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
         EditText maxUses = field(box, "Max uses (0 = unlimited)", "50", android.text.InputType.TYPE_CLASS_NUMBER);
         EditText noteField = field(box, "Note (optional)", "Launch offer", TEXT);
         GlassSheet[] ref = new GlassSheet[1];
         ref[0] = sheetDialog("New promo code", box)
             .negative("Cancel")
             .positive("Save", () -> {
+                String cStr = value(code).toUpperCase(Locale.ROOT);
+                if (!cStr.matches("[A-Z0-9_-]{3,24}")) { code.setError("3–24 chars: A-Z, 0-9, _ or -"); return; }
+                int vNum;
+                try { vNum = Integer.parseInt(value(val)); } catch (NumberFormatException ex) { val.setError("Enter a whole number"); return; }
+                int pos = sp.getSelectedItemPosition();
+                if (pos == 0 && (vNum < 1 || vNum > 100)) { val.setError("1–100 only"); return; }
+                if (pos == 1 && (vNum < 1 || vNum > 50000)) { val.setError("1–50000 only"); return; }
+                if (pos == 2 && (vNum < 1 || vNum > 365)) { val.setError("1–365 only"); return; }
+                int mUses;
+                try { mUses = value(maxUses).isEmpty() ? 0 : Integer.parseInt(value(maxUses)); } catch (NumberFormatException ex) { maxUses.setError("Enter a whole number"); return; }
                 try {
                     JSONObject body = new JSONObject();
-                    body.put("code", value(code).toUpperCase(Locale.ROOT));
-                    body.put("discountType", types[sp.getSelectedItemPosition()]);
-                    body.put("value", Integer.parseInt(value(val)));
-                    body.put("maxUses", Integer.parseInt(value(maxUses).isEmpty() ? "0" : value(maxUses)));
+                    body.put("code", cStr);
+                    body.put("discountType", types[pos]);
+                    body.put("value", vNum);
+                    body.put("maxUses", Math.max(0, mUses));
                     body.put("note", value(noteField));
                     body.put("active", true);
                     api("/admin/promos/save", body, r -> {
@@ -799,7 +871,7 @@ public final class Main extends Ledger {
                         note("Promo saved");
                         api("/admin/overview", null, this::ownerOverviewDialog);
                     });
-                } catch (Exception ex) { note("Enter valid promo values"); }
+                } catch (JSONException ex) { note("Enter valid promo values"); }
             }, false).show();
     }
 
@@ -1027,7 +1099,8 @@ public final class Main extends Ledger {
 
     void configureUpiDialog() {
         LinearLayout box = col();
-        EditText vpa = field(box, "UPI ID", lenderVpa().isEmpty() ? "9398469928@ibl" : lenderVpa(), TEXT);
+        EditText vpa = field(box, "UPI ID", lenderVpa().isEmpty() ? "9398469928@ibl" : lenderVpa(),
+            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         EditText payee = field(box, "Payee name", lenderPayee().isEmpty() ? "Ganesh" : lenderPayee(), TEXT);
         GlassSheet[] ref = new GlassSheet[1];
         ref[0] = sheetDialog("Repayment QR", box)
@@ -1041,6 +1114,131 @@ public final class Main extends Ledger {
                     ref[0].dismiss(); render(); note("UPI details saved");
                 } catch (IllegalArgumentException ex) { note(ex.getMessage()); }
             }, false).show();
+    }
+
+    void configureGatewayDialog() {
+        String p = prefKey("");
+        LinearLayout box = col();
+        meta(box, "Optional BYO HTTPS endpoint (WavePost, WAHA, Evolution API, or capcom6/android-sms-gateway). Warning: unofficial WhatsApp Web gateways violate Meta ToS and risk permanent number bans.");
+        CheckBox enabled = check(box, "Enable self-hosted gateway", prefs.getBoolean(p + GatewayClient.PREF_ENABLED, false));
+        EditText urlField = field(box, "HTTPS endpoint URL",
+            CryptoBox.getSecretPref(this, prefs, p + GatewayClient.PREF_URL, ""),
+            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        EditText keyField = field(box, "API key / Bearer token (optional, encrypted)",
+            CryptoBox.getSecretPref(this, prefs, p + GatewayClient.PREF_KEY, ""),
+            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        gap(box, 10);
+        box.addView(label("Payload format", 12, secondary, true));
+        Spinner fmt = themedSpinner(GatewayClient.FORMAT_LABELS);
+        String curFmt = prefs.getString(p + GatewayClient.PREF_FORMAT, "generic");
+        for (int i = 0; i < GatewayClient.FORMATS.length; i++) if (GatewayClient.FORMATS[i].equals(curFmt)) fmt.setSelection(i);
+        box.addView(fmt);
+        gap(box, 10);
+        box.addView(label("Auth header", 12, secondary, true));
+        Spinner hdr = themedSpinner(GatewayClient.AUTH_HEADERS);
+        String curHdr = prefs.getString(p + GatewayClient.PREF_AUTH_HEADER, "Authorization");
+        for (int i = 0; i < GatewayClient.AUTH_HEADERS.length; i++) if (GatewayClient.AUTH_HEADERS[i].equals(curHdr)) hdr.setSelection(i);
+        box.addView(hdr);
+        EditText sessField = field(box, "Session name (WAHA only)", prefs.getString(p + GatewayClient.PREF_SESSION, "default"), TEXT);
+
+        GlassSheet[] ref = new GlassSheet[1];
+        ref[0] = sheetDialog("Self-hosted gateway", box)
+            .negative("Cancel")
+            .positive("Save", () -> {
+                boolean on = enabled.isChecked();
+                String rawUrl = value(urlField);
+                if (on || !rawUrl.isEmpty()) {
+                    try { rawUrl = GatewayClient.validateAndNormalizeUrl(rawUrl); }
+                    catch (IllegalArgumentException ex) { urlField.setError(ex.getMessage()); return; }
+                }
+                prefs.edit()
+                    .putBoolean(p + GatewayClient.PREF_ENABLED, on)
+                    .putString(p + GatewayClient.PREF_FORMAT, GatewayClient.FORMATS[fmt.getSelectedItemPosition()])
+                    .putString(p + GatewayClient.PREF_AUTH_HEADER, GatewayClient.AUTH_HEADERS[hdr.getSelectedItemPosition()])
+                    .putString(p + GatewayClient.PREF_SESSION, value(sessField).isEmpty() ? "default" : value(sessField))
+                    .apply();
+                CryptoBox.putSecretPref(this, prefs, p + GatewayClient.PREF_URL, rawUrl);
+                CryptoBox.putSecretPref(this, prefs, p + GatewayClient.PREF_KEY, value(keyField));
+                ref[0].dismiss();
+                render();
+                note(on ? "Gateway saved" : "Gateway disabled");
+            }, false).show();
+    }
+
+    void confirmGatewayBatch(List<Store.Loan> chosen, String channel) {
+        String p = prefKey("");
+        if (!GatewayClient.isConfigured(this, prefs, p)) {
+            note("Configure an HTTPS gateway in Settings first"); return;
+        }
+        if (prefs.getBoolean(p + "paused", false)) {
+            note("All reminders are paused in Settings"); return;
+        }
+        if (quiet()) {
+            note("Quiet hours (20:00–09:00 IST) — gateway dispatch paused"); return;
+        }
+        String gwUrl = CryptoBox.getSecretPref(this, prefs, p + GatewayClient.PREF_URL, "");
+        String gwKey = CryptoBox.getSecretPref(this, prefs, p + GatewayClient.PREF_KEY, "");
+        String gwFmt = prefs.getString(p + GatewayClient.PREF_FORMAT, "generic");
+        String gwHdr = prefs.getString(p + GatewayClient.PREF_AUTH_HEADER, "Authorization");
+        String gwSess = prefs.getString(p + GatewayClient.PREF_SESSION, "default");
+
+        LinearLayout box = col();
+        meta(box, "Channel: " + channel + " · Format: " + gwFmt);
+        meta(box, "Endpoint: " + gwUrl);
+        gap(box, 8);
+        StringBuilder preview = new StringBuilder();
+        for (int i = 0; i < Math.min(chosen.size(), 8); i++) {
+            Store.Loan l = chosen.get(i);
+            preview.append("• ").append(l.name).append(" (").append(money(l.left())).append(")\n");
+        }
+        if (chosen.size() > 8) preview.append("… +").append(chosen.size() - 8).append(" more");
+        copy(box, preview.toString().trim());
+        gap(box, 8);
+        meta(box, "Only consented, non-opted-out borrowers not yet messaged today (max 1/day) will be sent.");
+
+        sheetDialog("Confirm gateway send (" + chosen.size() + ")", box)
+            .negative("Cancel")
+            .positive("Send now", () -> {
+                String dayStr = today().toString();
+                List<Object[]> jobs = new ArrayList<>();
+                int preSkipped = 0;
+                for (Store.Loan l : chosen) {
+                    String receiver = "SMS".equals(channel) ? l.phone : (l.wa.isEmpty() ? l.phone : l.wa);
+                    if (receiver.isEmpty() || l.paused || !l.consent || db.blocked(receiver)) { preSkipped++; continue; }
+                    String msg = draftMessageFor(l, channel, receiver);
+                    String hid = UUID.randomUUID().toString();
+                    if (!db.reserve(hid, l.id, dayStr, channel, receiver, lastDraftSlot())) { preSkipped++; continue; }
+                    try {
+                        JSONObject payload = GatewayClient.buildPayload(gwFmt, gwSess, channel, receiver, msg, l.name, money(l.left()), l.due, l.id);
+                        jobs.add(new Object[]{hid, payload});
+                    } catch (JSONException ex) { db.release(hid); preSkipped++; }
+                }
+                if (jobs.isEmpty()) {
+                    note("No new eligible recipients (skipped " + preSkipped + ").");
+                    return;
+                }
+                final int baseSkipped = preSkipped;
+                note("Dispatching " + jobs.size() + " via gateway...");
+                runBg(() -> {
+                    int sent = 0, failed = 0;
+                    String lastErr = "";
+                    for (Object[] job : jobs) {
+                        String hid = (String) job[0];
+                        JSONObject payload = (JSONObject) job[1];
+                        GatewayClient.Result res = GatewayClient.post(gwUrl, gwHdr, gwKey, payload);
+                        if (res.ok) sent++;
+                        else { db.release(hid); failed++; lastErr = res.error; }
+                    }
+                    final int fSent = sent, fFail = failed;
+                    final String fErr = lastErr;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        String summary = "Sent " + fSent + " · Skipped " + baseSkipped + " · Failed " + fFail
+                            + (fErr.isEmpty() ? "" : "\nLast error: " + fErr);
+                        messageDialog("Gateway dispatch complete", summary, "OK").show();
+                    });
+                });
+            }, true).show();
     }
 
     void previewSampleQr() {
