@@ -5,7 +5,8 @@ param(
     [string]$StorePass = "duewell-demo-pass",
     [string]$KeyPass = "",
     [int]$VersionCode = 7,
-    [string]$VersionName = "0.7.0"
+    [string]$VersionName = "0.7.0",
+    [switch]$ShareBuild
 )
 $ErrorActionPreference = "Stop"
 
@@ -53,13 +54,16 @@ if (-not $KeyPass) { $KeyPass = $StorePass }
 
 # Generate Config.java safely using JSON escaping (UTF-8 without BOM for javac)
 $escapedUrl = ($DuewellUrl | ConvertTo-Json -Compress)
-[System.IO.File]::WriteAllText("$Gen\Config.java", "package app.duewell.ledger; final class Config { static final String URL = $escapedUrl; }", [System.Text.UTF8Encoding]::new($false))
+$listenerFlag = if ($ShareBuild) { "false" } else { "true" }
+$manifestPath = if ($ShareBuild) { "android\AndroidManifest.share.xml" } else { "android\AndroidManifest.xml" }
+$outApkName = if ($ShareBuild) { "Duewell-Share.apk" } else { "Duewell.apk" }
+[System.IO.File]::WriteAllText("$Gen\Config.java", "package app.duewell.ledger; final class Config { static final String URL = $escapedUrl; static final boolean LISTENER_ENABLED = $listenerFlag; }", [System.Text.UTF8Encoding]::new($false))
 
 # 1. Compile and link Android resources
 & "$Tools\aapt2.exe" compile --dir android\res -o "$Out\resources.zip"
 if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
-& "$Tools\aapt2.exe" link -I $AndroidJar --manifest android\AndroidManifest.xml `
+& "$Tools\aapt2.exe" link -I $AndroidJar --manifest $manifestPath `
     --java "$Out\generated" `
     --version-code $VersionCode --version-name $VersionName `
     -o "$Out\base.apk" "$Out\resources.zip"
@@ -96,12 +100,12 @@ if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
     --ks-pass "pass:$StorePass" --key-pass "pass:$KeyPass" `
     --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true `
     --min-sdk-version 26 `
-    --out "$Out\Duewell.apk" "$Out\aligned.apk"
+    --out "$Out\$outApkName" "$Out\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
 
-& "$Tools\apksigner.bat" verify --verbose --print-certs "$Out\Duewell.apk"
+& "$Tools\apksigner.bat" verify --verbose --print-certs "$Out\$outApkName"
 if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
 
-$hash = (Get-FileHash "$Out\Duewell.apk" -Algorithm SHA256).Hash.ToLowerInvariant()
-$size = (Get-Item "$Out\Duewell.apk").Length
-Write-Output "Built: $Out\Duewell.apk ($size bytes) SHA-256: $hash"
+$hash = (Get-FileHash "$Out\$outApkName" -Algorithm SHA256).Hash.ToLowerInvariant()
+$size = (Get-Item "$Out\$outApkName").Length
+Write-Output "Built: $Out\$outApkName ($size bytes) SHA-256: $hash"

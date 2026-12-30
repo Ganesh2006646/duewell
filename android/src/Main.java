@@ -688,21 +688,27 @@ public final class Main extends Ledger {
         if (pending > 0) sHead.addView(tag(pending + " pending", 0xff091a14, MINT), new LinearLayout.LayoutParams(-2, -2));
         suggest.addView(sHead);
         gap(suggest, 4);
-        meta(suggest, "Access: " + (hasNotificationAccess() ? "Granted" : "Not enabled")
-            + (ListenerStats.isConnected(this) ? " · Connected" : ""));
-        CheckBox notifOn = check(suggest, "Detect incoming UPI alerts", prefs.getBoolean(prefKey("notif_enabled"), false));
-        notifOn.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean(prefKey("notif_enabled"), on).apply());
-        action(suggest, "Review suggestions (" + pending + ")", pending > 0, this::reviewSuggestions);
-        LinearLayout pRow = row();
-        TextView diagBtn = button("Diagnostics", false, this::diagnosticsDialog);
-        TextView appsBtn = button("Allowed apps", false, this::chooseUpiApps);
-        LinearLayout.LayoutParams plp1 = new LinearLayout.LayoutParams(0, -2, 1f); plp1.setMargins(0, 0, dp(4), 0);
-        LinearLayout.LayoutParams plp2 = new LinearLayout.LayoutParams(0, -2, 1f); plp2.setMargins(dp(4), 0, 0, 0);
-        gap(suggest, 8);
-        pRow.addView(diagBtn, plp1);
-        pRow.addView(appsBtn, plp2);
-        suggest.addView(pRow);
-        if (demo || profile.optBoolean("owner")) action(suggest, "Simulate test alert", false, this::simulatePaymentDialog);
+        if (!Config.LISTENER_ENABLED) {
+            meta(suggest, "Share edition: Notification listener omitted so WhatsApp APK installs are not blocked by Google Play Protect. Record repayments manually (or install the Full edition via USB for auto PhonePe/GPay alert matching).");
+            if (demo || profile.optBoolean("owner")) action(suggest, "Simulate test alert", false, this::simulatePaymentDialog);
+            if (pending > 0) action(suggest, "Review suggestions (" + pending + ")", true, this::reviewSuggestions);
+        } else {
+            meta(suggest, "Access: " + (hasNotificationAccess() ? "Granted" : "Not enabled")
+                + (ListenerStats.isConnected(this) ? " · Connected" : ""));
+            CheckBox notifOn = check(suggest, "Detect incoming UPI alerts", prefs.getBoolean(prefKey("notif_enabled"), false));
+            notifOn.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean(prefKey("notif_enabled"), on).apply());
+            action(suggest, "Review suggestions (" + pending + ")", pending > 0, this::reviewSuggestions);
+            LinearLayout pRow = row();
+            TextView diagBtn = button("Diagnostics", false, this::diagnosticsDialog);
+            TextView appsBtn = button("Allowed apps", false, this::chooseUpiApps);
+            LinearLayout.LayoutParams plp1 = new LinearLayout.LayoutParams(0, -2, 1f); plp1.setMargins(0, 0, dp(4), 0);
+            LinearLayout.LayoutParams plp2 = new LinearLayout.LayoutParams(0, -2, 1f); plp2.setMargins(dp(4), 0, 0, 0);
+            gap(suggest, 8);
+            pRow.addView(diagBtn, plp1);
+            pRow.addView(appsBtn, plp2);
+            suggest.addView(pRow);
+            if (demo || profile.optBoolean("owner")) action(suggest, "Simulate test alert", false, this::simulatePaymentDialog);
+        }
 
         // 3. Repayment QR
         LinearLayout qrCard = card(body);
@@ -899,6 +905,13 @@ public final class Main extends Ledger {
     // ---- Notification Diagnostics ----
     void diagnosticsDialog() {
         LinearLayout box = col();
+        if (!Config.LISTENER_ENABLED) {
+            copy(box, "This is the Share edition (WhatsApp-friendly). Notification listener access is removed so Google Play Protect allows direct sideloading.");
+            gap(box, 8);
+            meta(box, "All other features — Ledger, Telugu WhatsApp Multi-send, Auto dialer, Voice clips, Dynamic UPI QR, Paywall & Promo codes — work identically. Use the Full edition via USB adb for automatic PhonePe/GPay alert detection.");
+            sheetDialog("Payment alerts (Share edition)", box).negative("Close").show();
+            return;
+        }
         boolean granted = hasNotificationAccess();
         boolean connected = ListenerStats.isConnected(this);
         String stateText = connected ? "Connected" : granted ? "Granted" : "Not enabled";
