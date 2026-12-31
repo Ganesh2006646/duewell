@@ -34,7 +34,7 @@ if [[ "${SHARE_BUILD:-0}" == "1" ]]; then
   out_apk="$out/Duewell-Share.apk"
 fi
 "$tools/aapt2" compile --dir android/res -o "$out/resources.zip"
-"$tools/aapt2" link -I "$sdk" --manifest "$manifest" --java "$out/generated" --version-code 7 --version-name 0.7.0 -o "$out/base.apk" "$out/resources.zip"
+"$tools/aapt2" link -I "$sdk" --manifest "$manifest" --java "$out/generated" --version-code 8 --version-name 0.8.0 -o "$out/base.apk" "$out/resources.zip"
 java -jar "$ECJ_JAR" -proc:none -source 1.8 -target 1.8 -classpath "$sdk" -d "$out/classes" android/src/*.java "$out/generated/app/duewell/ledger/"*.java
 python3 - "$out" <<'PY'
 import pathlib, sys, zipfile

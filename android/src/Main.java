@@ -399,9 +399,18 @@ public final class Main extends Ledger {
                 confirmGatewayBatch(chosen, "SMS");
             });
         }
+        if (!isWa && !demo && !Config.URL.isEmpty()) {
+            actionAccent(box, "Auto-call all via server (no dial)", R.drawable.ic_phone, () -> {
+                List<Store.Loan> chosen = new ArrayList<>();
+                for (int i = 0; i < boxes.size(); i++) if (boxes.get(i).isChecked()) chosen.add(eligible.get(i));
+                if (chosen.isEmpty()) { note("At least okkarini select cheyandi"); return; }
+                ref[0].dismiss();
+                confirmServerVoiceBatch(chosen);
+            });
+        }
         ref[0] = sheetDialog(isWa ? "Multi-send WhatsApp" : "Auto dialer", box)
             .negative("Cancel")
-            .positive(isWa ? "Start WhatsApp batch" : "Start auto dialer", () -> {
+            .positive(isWa ? "Start WhatsApp batch" : "Manual dialer queue", () -> {
                 batchQueue.clear();
                 for (int i = 0; i < boxes.size(); i++) {
                     if (boxes.get(i).isChecked()) batchQueue.add(eligible.get(i));
@@ -437,7 +446,6 @@ public final class Main extends Ledger {
             }
         } else {
             String script = VoiceReminder.script("te", voiceIncludeAmount(), l.name, money(l.left()));
-            speakPreview(script);
             String id = UUID.randomUUID().toString();
             boolean reserved = db.reserve(id, l.id, today().toString(), "Voice", l.phone, 100);
             if (!reserved) {
@@ -449,7 +457,7 @@ public final class Main extends Ledger {
             try {
                 startActivity(dial);
                 db.logVoice(id, today().toString(), l.phone, l.id, "dialer", "Dialed", "", script);
-                note("Dialing " + (index + 1) + "/" + batchQueue.size() + ": " + l.name);
+                note("Opening dialer " + (index + 1) + "/" + batchQueue.size() + ": " + l.name);
             } catch (ActivityNotFoundException | SecurityException ex) {
                 db.release(id); note("No dialer available");
             }
@@ -679,6 +687,19 @@ public final class Main extends Ledger {
         actionIcon(reminders, "Voice clips (" + VoiceClips.savedCount(this) + "/4 saved)", R.drawable.ic_activity, false, this::voiceClipsDialog);
         boolean gwOn = GatewayClient.isConfigured(this, prefs, prefKey(""));
         actionIcon(reminders, "Self-hosted gateway (" + (gwOn ? "On" : "Off") + ")", R.drawable.ic_message, false, this::configureGatewayDialog);
+        if (!demo && !Config.URL.isEmpty()) {
+            JSONObject vInfo = profile.optJSONObject("voice");
+            String vMode = vInfo != null ? vInfo.optString("mode", "disabled") : "disabled";
+            meta(reminders, "Server auto-call: " + ("disabled".equals(vMode) ? "Off (set VOICE_MODE on Render)" : vMode));
+            action(reminders, "Check server auto-call status", false, () -> api("/voice/status", null, res -> {
+                String modeStr = res.optString("mode", "disabled");
+                boolean en = res.optBoolean("enabled");
+                messageDialog("Server auto-call",
+                    en ? ("Enabled (" + modeStr + " mode).\nVoice plays remotely on the borrower's call — nothing plays on your phone.\nMax 1/day · Quiet hours 20:00–09:00 IST.")
+                       : "Disabled on server.\nTo place real remote calls (no Dial click, zero audio on your phone), set VOICE_MODE=twilio, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER, and VOICE_COMPLIANCE_ACK=true in Render (or VOICE_MODE=mock to test free).",
+                    "OK").show();
+            }));
+        }
 
         // 2. Payment detection
         LinearLayout suggest = card(body);
@@ -1153,6 +1174,31 @@ public final class Main extends Ledger {
         for (int i = 0; i < GatewayClient.AUTH_HEADERS.length; i++) if (GatewayClient.AUTH_HEADERS[i].equals(curHdr)) hdr.setSelection(i);
         box.addView(hdr);
         EditText sessField = field(box, "Session name (WAHA only)", prefs.getString(p + GatewayClient.PREF_SESSION, "default"), TEXT);
+        EditText testPhone = field(box, "Test number (optional, E.164)", "", PHONE);
+        action(box, "Send test ping", false, () -> {
+            String rawUrl = value(urlField);
+            try { rawUrl = GatewayClient.validateAndNormalizeUrl(rawUrl); }
+            catch (IllegalArgumentException ex) { urlField.setError(ex.getMessage()); return; }
+            String to = value(testPhone).isEmpty() ? "+919999999999" : value(testPhone);
+            String fUrl = rawUrl, fKey = value(keyField);
+            String fFmt = GatewayClient.FORMATS[fmt.getSelectedItemPosition()];
+            String fHdr = GatewayClient.AUTH_HEADERS[hdr.getSelectedItemPosition()];
+            String fSess = value(sessField).isEmpty() ? "default" : value(sessField);
+            JSONObject payload;
+            try {
+                payload = GatewayClient.buildPayload(fFmt, fSess, "WhatsApp", to,
+                    "Duewell gateway test ping.", "Test", "₹1", today().toString(), "test-ping");
+            } catch (JSONException ex) { note("Payload error"); return; }
+            note("Testing gateway...");
+            runBg(() -> {
+                GatewayClient.Result res = GatewayClient.post(fUrl, fHdr, fKey, payload);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    messageDialog(res.ok ? "Gateway connected" : "Gateway failed",
+                        res.ok ? ("HTTP " + res.statusCode + " OK.") : res.error, "OK").show();
+                });
+            });
+        });
 
         GlassSheet[] ref = new GlassSheet[1];
         ref[0] = sheetDialog("Self-hosted gateway", box)
@@ -1235,12 +1281,20 @@ public final class Main extends Ledger {
                 runBg(() -> {
                     int sent = 0, failed = 0;
                     String lastErr = "";
-                    for (Object[] job : jobs) {
+                    for (int idx = 0; idx < jobs.size(); idx++) {
+                        if (idx > 0) {
+                            try { Thread.sleep(1500); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); break; }
+                        }
+                        Object[] job = jobs.get(idx);
                         String hid = (String) job[0];
                         JSONObject payload = (JSONObject) job[1];
                         GatewayClient.Result res = GatewayClient.post(gwUrl, gwHdr, gwKey, payload);
                         if (res.ok) sent++;
-                        else { db.release(hid); failed++; lastErr = res.error; }
+                        else {
+                            try { if (db != null) db.release(hid); } catch (RuntimeException ignored) {}
+                            failed++;
+                            lastErr = res.error;
+                        }
                     }
                     final int fSent = sent, fFail = failed;
                     final String fErr = lastErr;
@@ -1249,6 +1303,98 @@ public final class Main extends Ledger {
                         String summary = "Sent " + fSent + " · Skipped " + baseSkipped + " · Failed " + fFail
                             + (fErr.isEmpty() ? "" : "\nLast error: " + fErr);
                         messageDialog("Gateway dispatch complete", summary, "OK").show();
+                    });
+                });
+            }, true).show();
+    }
+
+    void confirmServerVoiceBatch(List<Store.Loan> chosen) {
+        if (demo || Config.URL.isEmpty()) { note("Sign in to the cloud backend for server auto-calls"); return; }
+        String p = prefKey("");
+        if (prefs.getBoolean(p + "paused", false)) { note("All reminders are paused in Settings"); return; }
+        if (quiet()) { note("Quiet hours (20:00–09:00 IST) — server voice calls paused"); return; }
+
+        LinearLayout box = col();
+        meta(box, "Places real one-way Telugu calls from the server. Voice plays on the borrower's call — nothing plays from your phone.");
+        gap(box, 8);
+        StringBuilder preview = new StringBuilder();
+        for (int i = 0; i < Math.min(chosen.size(), 8); i++) {
+            Store.Loan l = chosen.get(i);
+            preview.append("• ").append(l.name).append(" (").append(money(l.left())).append(")\n");
+        }
+        if (chosen.size() > 8) preview.append("… +").append(chosen.size() - 8).append(" more");
+        copy(box, preview.toString().trim());
+        gap(box, 8);
+        meta(box, "Only overdue, voice-consented, non-opted-out borrowers not called today (max 1/day) will be called.");
+
+        sheetDialog("Auto-call via server (" + chosen.size() + ")", box)
+            .negative("Cancel")
+            .positive("Place server calls", () -> {
+                String dayStr = today().toString();
+                LocalDate day = today();
+                boolean includeAmt = voiceIncludeAmount();
+                List<Object[]> jobs = new ArrayList<>();
+                int preSkipped = 0;
+                for (Store.Loan l : chosen) {
+                    VoiceReminder.Eligibility gate = VoiceReminder.check(
+                        l.left(), l.due, day, l.voiceConsent, l.paused, false, false,
+                        l.phone.isEmpty() || db.blocked(l.phone), l.phone.isEmpty() || db.voiceBlocked(l.phone),
+                        db.opened(dayStr, "Voice", l.phone), l.phone);
+                    if (!gate.allowed) { preSkipped++; continue; }
+                    String callId = UUID.randomUUID().toString();
+                    if (!db.reserve(callId, l.id, dayStr, "Voice", l.phone, 100)) { preSkipped++; continue; }
+                    String script = VoiceReminder.script("te", includeAmt, l.name, money(l.left()));
+                    try {
+                        JSONObject payload = new JSONObject()
+                            .put("phone", l.phone)
+                            .put("loanId", l.id)
+                            .put("consent", true)
+                            .put("language", "te")
+                            .put("includeAmount", includeAmt)
+                            .put("name", l.name)
+                            .put("amount", money(l.left()))
+                            .put("clientDay", dayStr);
+                        jobs.add(new Object[]{callId, l.phone, l.id, script, payload});
+                    } catch (JSONException ex) { db.release(callId); preSkipped++; }
+                }
+                if (jobs.isEmpty()) {
+                    note("No overdue voice-consented loans eligible right now (skipped " + preSkipped + ").");
+                    return;
+                }
+                final int baseSkipped = preSkipped;
+                final String session = bearer;
+                note("Placing " + jobs.size() + " server call(s)...");
+                runBg(() -> {
+                    int called = 0, failed = 0;
+                    String lastErr = "";
+                    for (int idx = 0; idx < jobs.size(); idx++) {
+                        if (idx > 0) {
+                            try { Thread.sleep(1000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); break; }
+                        }
+                        Object[] job = jobs.get(idx);
+                        String callId = (String) job[0], phone = (String) job[1], loanId = (String) job[2], script = (String) job[3];
+                        JSONObject payload = (JSONObject) job[4];
+                        try {
+                            JSONObject res = request("/voice/remind", payload, session);
+                            called++;
+                            try {
+                                if (db != null) db.logVoice(callId, dayStr, phone, loanId,
+                                    res.optString("mode", "server"), res.optString("status", "Queued"),
+                                    res.optString("sid", ""), script);
+                            } catch (RuntimeException ignored) {}
+                        } catch (Exception ex) {
+                            try { if (db != null) db.release(callId); } catch (RuntimeException ignored) {}
+                            failed++;
+                            lastErr = ex.getMessage() == null ? "Call failed" : ex.getMessage();
+                        }
+                    }
+                    final int fCalled = called, fFail = failed;
+                    final String fErr = lastErr;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        String summary = "Called " + fCalled + " · Skipped " + baseSkipped + " · Failed " + fFail
+                            + (fErr.isEmpty() ? "" : "\nLast error: " + fErr);
+                        messageDialog("Server auto-call complete", summary, "OK").show();
                     });
                 });
             }, true).show();

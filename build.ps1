@@ -4,8 +4,8 @@ param(
     [string]$KeyAlias = "duewell-demo",
     [string]$StorePass = "duewell-demo-pass",
     [string]$KeyPass = "",
-    [int]$VersionCode = 7,
-    [string]$VersionName = "0.7.0",
+    [int]$VersionCode = 8,
+    [string]$VersionName = "0.8.0",
     [switch]$ShareBuild
 )
 $ErrorActionPreference = "Stop"

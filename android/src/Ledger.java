@@ -677,11 +677,43 @@ abstract class Ledger extends Account {
         gap(scriptCard, 4);
         scriptCard.addView(label(script, 14, ink, false));
         box.addView(scriptCard);
-        actionIcon(box, "Play script audio", R.drawable.ic_phone, false, () -> speakPreview(script));
+        actionIcon(box, "Preview script on my phone (optional)", R.drawable.ic_activity, false, () -> speakPreview(script));
 
         GlassSheet dlg = sheetDialog("Voice call · " + l.name, box).negative("Close");
+        if (!demo && !Config.URL.isEmpty() && gate.allowed) {
+            actionAccent(box, "Auto-call from server", R.drawable.ic_phone, () -> {
+                String callId = UUID.randomUUID().toString();
+                if (!db.reserve(callId, l.id, today().toString(), "Voice", phone, 100)) {
+                    note("Ee roju daily cap ayipoindi"); return;
+                }
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("phone", phone)
+                        .put("loanId", l.id)
+                        .put("consent", true)
+                        .put("language", "te")
+                        .put("includeAmount", voiceIncludeAmount())
+                        .put("name", l.name)
+                        .put("amount", money(l.left()))
+                        .put("clientDay", today().toString());
+                } catch (JSONException ex) { db.release(callId); note("Could not build request"); return; }
+                note("Placing server call to " + l.name + "...");
+                api("/voice/remind", payload, res -> {
+                    String status = res.optString("status", "Queued");
+                    String sid = res.optString("sid", "");
+                    String modeStr = res.optString("mode", "server");
+                    db.logVoice(callId, today().toString(), phone, l.id, modeStr, status, sid, script);
+                    dlg.dismiss();
+                    if (parentQueue != null && parentQueue.isShowing()) parentQueue.dismiss();
+                    note("Server call " + status + (sid.isEmpty() ? "" : " · " + sid));
+                }, err -> {
+                    db.release(callId);
+                    note(err);
+                });
+            });
+        }
         if (!phone.isEmpty() && !allBlocked && !vBlocked) {
-            actionAccent(box, "Open dialer", R.drawable.ic_phone, () -> {
+            actionIcon(box, "Open phone dialer (manual)", R.drawable.ic_phone, false, () -> {
                 String id = UUID.randomUUID().toString();
                 if (!db.reserve(id, l.id, today().toString(), "Voice", phone, 100)) {
                     note("Ee roju daily cap ayipoindi"); return;
