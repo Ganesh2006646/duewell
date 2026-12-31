@@ -309,8 +309,13 @@ def build_voice_script(language, include_amount, name="", amount=""):
 
 def build_one_way_twiml(script, language):
     lang = str(language or "te").lower()
-    voice_lang = "hi-IN" if lang == "hi" else ("te-IN" if lang == "te" else "en-IN")
-    return f'<Response><Say language="{voice_lang}">{xml_escape(script)}</Say><Hangup/></Response>'
+    if lang == "hi":
+        voice_attr = 'language="hi-IN" voice="Google.hi-IN-Standard-A"'
+    elif lang == "en":
+        voice_attr = 'language="en-IN" voice="Google.en-IN-Standard-A"'
+    else:
+        voice_attr = 'language="te-IN" voice="Google.te-IN-Standard-A"'
+    return f'<Response><Say {voice_attr}>{xml_escape(script)}</Say><Hangup/></Response>'
 
 
 def twilio_place_call(to_phone, twiml):

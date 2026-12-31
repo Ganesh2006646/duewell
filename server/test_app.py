@@ -277,7 +277,7 @@ class API(unittest.TestCase):
         self.assertIn("Namaskaram", script)
         self.assertNotIn("<script>", script)
         twiml = app.build_one_way_twiml(script, "te")
-        self.assertIn('<Say language="te-IN">', twiml)
+        self.assertIn('<Say language="te-IN" voice="Google.te-IN-Standard-A">', twiml)
         self.assertIn("<Hangup/>", twiml)
         self.assertNotIn("<Record", twiml)
         self.assertNotIn("<Gather", twiml)
